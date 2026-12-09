@@ -322,8 +322,18 @@ prune_apply_one() {
       for (i = 1; i <= n; i++) print buf[i] >> dest
       if (closed) moved++
     }
-    !inseg && /^<!--/ { print >> tmpmain; intpl = ($0 ~ /-->/) ? 0 : 1; next }
-    !inseg && intpl { print >> tmpmain; if ($0 ~ /-->/) intpl = 0; next }
+    # An HTML comment is not entry content. Test it BEFORE the entry rules and
+    # regardless of whether a segment is open: a log that ends with a trailing
+    # <!-- TEMPLATE ... --> block used to have that block absorbed by the buffer
+    # of the last entry, so archiving that entry dragged the template into
+    # archive.md and out of the live log.
+    /^<!--/ {
+      if (inseg) { flush(); inseg = 0 }
+      print >> tmpmain
+      intpl = ($0 ~ /-->/) ? 0 : 1
+      next
+    }
+    intpl { print >> tmpmain; if ($0 ~ /-->/) intpl = 0; next }
     /^## / {
       flush(); inseg = 1; closed = 0; n = 0; n++; buf[n] = $0; next
     }

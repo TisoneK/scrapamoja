@@ -745,11 +745,17 @@ cmd_manifest() {
   need_package manifest
   cd "$CORE_DIR" || exit 1
   TMP=MANIFEST.sha256.tmp
-  # -t forces the text-mode separator ("hash  path") on every platform —
-  # without it Git Bash's sha256sum emits the binary marker ("hash *path")
-  # and a Windows-regenerated manifest churns all 46 lines vs a mac regen.
+  # Hash CR-STRIPPED content, exactly as verify_tree compares it. Hashing raw
+  # bytes made a manifest regenerated on a CRLF checkout (a Windows clone made
+  # outside .gitattributes, core.autocrlf=true) disagree with verify_tree on its
+  # own tree -- and, once committed, with every LF checkout too. Keep the two
+  # in lockstep; the ps1 port's Get-LfHash already hashes this way.
   find . -type f ! -name 'MANIFEST.sha256*' ! -name '.DS_Store' | LC_ALL=C sort \
-    | sed 's|^\./||' | while IFS= read -r f; do $(sha_cmd) -t "$f"; done > "$TMP" \
+    | sed 's|^\./||' | while IFS= read -r f; do
+        _h=$(tr -d '\r' < "$f" | $(sha_cmd) | awk '{print $1}')
+        [ -n "$_h" ] || exit 1
+        printf '%s  %s\n' "$_h" "$f"
+      done > "$TMP" \
     || { rm -f "$TMP"; die "manifest generation failed"; }
   mv "$TMP" MANIFEST.sha256
   say "wrote core/MANIFEST.sha256 ($(wc -l < MANIFEST.sha256 | tr -d ' ') files, version $(core_version "$CORE_DIR"))"

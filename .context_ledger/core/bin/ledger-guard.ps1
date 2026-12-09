@@ -84,7 +84,10 @@ function Cmd-Remind {
     foreach ($l in Get-Content -Encoding UTF8 -LiteralPath $r) {
       if ($l -match '^\|') {
         $c = @($l.Split('|') | ForEach-Object { $_.Trim() })
-        if ($c.Count -ge 7 -and $c[2] -match '^S\d+$' -and $c[5] -ne 'Done') {
+        # Both codename forms the sh edition accepts: legacy S<NNN> and the
+        # structured OF<oo>SS<ss> that new offices/cohorts use. Matching only
+        # S<NNN> silently hid every structured-codename row from the board.
+        if ($c.Count -ge 7 -and $c[2] -match '^(S\d+|OF\d+SS\d+)$' -and $c[5] -ne 'Done') {
           $d = $c[6]; if ($d.Length -gt 100) { $d = $d.Substring(0, 100) }
           Say ("  - " + $c[1] + ' (' + $c[2] + ') ' + $c[5] + ': ' + $d)
         }
@@ -186,27 +189,64 @@ function Cmd-GitPreCommit {
   return 1
 }
 
+# Resolve a POSIX sh for the commands that exist only in the sh edition. PATH is
+# not enough on Windows: a host can have git.exe -- and therefore working hooks,
+# because git runs them under its own sh -- with no sh on PATH at all, and every
+# delegating step then skipped, exited 0, and let a gate print PASSED for work
+# it never did. Fall back to the sh git itself ships: `git --exec-path` names
+# <git>/mingw64/libexec/git-core, and sh.exe sits in <git>/bin or <git>/usr/bin,
+# so try the usual spots a few parents up. Returns a path or $null; callers
+# decide, and a gate step that cannot execute must FAIL rather than skip.
+function Resolve-Sh {
+  if ($env:LEDGER_SH -and (Test-Path -LiteralPath $env:LEDGER_SH -PathType Leaf)) { return $env:LEDGER_SH }
+  $found = Get-Command sh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($found) { return $found.Path }
+  $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $git) { return $null }
+  $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try { $execPath = @(& $git.Path --exec-path 2>$null) } catch { $execPath = @() } finally { $ErrorActionPreference = $eap }
+  if ($LASTEXITCODE -ne 0 -or $execPath.Count -eq 0 -or -not $execPath[0]) { return $null }
+  $dir = [string]$execPath[0]
+  for ($up = 0; $up -lt 4 -and $dir; $up++) {
+    foreach ($rel in @('bin/sh.exe', 'usr/bin/sh.exe', 'sh.exe')) {
+      $candidate = Join-Path $dir $rel
+      if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    $dir = Split-Path -Parent $dir -ErrorAction SilentlyContinue
+  }
+  return $null
+}
+
 if ($Command -in @('', '-h', '--help', 'help')) { Usage }
 $restArgs = @(); if ($null -ne $Rest) { $restArgs += $Rest }
+$shPath = Resolve-Sh
 switch ($Command) {
   'install' { Cmd-Install $restArgs }
   'status' { Cmd-Status }
-  # remind prefers the sh edition when one is on PATH (Git for Windows ships it): the
-  # session-identity and stale-row lines live there only. Without sh, the plain reminder runs.
-  'remind' { if (Get-Command sh -ErrorAction SilentlyContinue) { & sh (Join-Path $PSScriptRoot 'ledger-guard') remind; exit $LASTEXITCODE } else { [void](Cmd-Remind) } }
+  # remind prefers the sh edition when one can be found: the session-identity and
+  # stale-row lines live there only. Without sh, the plain reminder runs -- and its
+  # output must NOT be discarded: [void]() around Cmd-Remind swallowed the whole
+  # reminder, so a host without sh got silence instead of the protocol floor.
+  'remind' { if ($shPath) { & $shPath (Join-Path $PSScriptRoot 'ledger-guard') remind; exit $LASTEXITCODE } else { Cmd-Remind; exit 0 } }
   'tool-check' { exit (Cmd-ToolCheck) }
   'git-pre-commit' { exit (Cmd-GitPreCommit) }
-  # exit-check resolves the acting session (sh-only logic). The exit gate runs it, so
-  # without sh it skips cleanly (exit 0) rather than blocking the gate on this host.
+  # exit-check resolves the acting session (sh-only logic) and is a required exit
+  # gate step: if it cannot run, the gate must fail. It used to skip and exit 0,
+  # which is how a board with an abandoned Working row could close clean.
   'exit-check' {
-    if (Get-Command sh -ErrorAction SilentlyContinue) { & sh (Join-Path $PSScriptRoot 'ledger-guard') exit-check @restArgs; exit $LASTEXITCODE }
-    else { Say 'exit-check: needs sh on PATH for session resolution -- skipped'; exit 0 }
+    if (-not $shPath) {
+      Err 'exit-check cannot run: no POSIX sh on PATH or beside git.'
+      Err '  A gate step that cannot execute is a FAILED step, not a skipped one.'
+      Err '  Install Git for Windows (it ships sh.exe) or run: sh .context_ledger/core/bin/ledger-gates run exit'
+      exit 1
+    }
+    & $shPath (Join-Path $PSScriptRoot 'ledger-guard') exit-check @restArgs; exit $LASTEXITCODE
   }
   # Session identity and push-time checks are implemented once, in the sh edition: git runs
   # its hooks with its own sh, so the sh edition must exist and work on every machine anyway.
   { $_ -in @('sessions', 'stale-rows', 'sweep', 'heartbeat', 'release', 'push-check', 'git-prepare-commit-msg', 'git-pre-push') } {
-    if (-not (Get-Command sh -ErrorAction SilentlyContinue)) { Die "'$Command' needs sh on PATH (Git for Windows provides it)" }
-    & sh (Join-Path $PSScriptRoot 'ledger-guard') $Command @restArgs
+    if (-not $shPath) { Die "'$Command' needs a POSIX sh: none on PATH or beside git (Git for Windows ships sh.exe)" }
+    & $shPath (Join-Path $PSScriptRoot 'ledger-guard') $Command @restArgs
     exit $LASTEXITCODE
   }
   default { Die "unknown command '$Command' (try: ledger-guard.ps1 help)" }

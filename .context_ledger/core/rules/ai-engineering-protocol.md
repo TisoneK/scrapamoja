@@ -271,7 +271,10 @@ On Windows, use the `.cmd` launchers —
 `.context_ledger/core/bin/ledger-collab.cmd emit note …`, and the launchers for
 `ledger-sync` and `ledger-gates` (each runs its `.ps1` port with
 `-ExecutionPolicy Bypass`; the earlier `ledger-gates.ps1` binding crash
-is fixed, so the gate now runs). Git Bash provides `sh` but
+is fixed, so the gate now runs). The ps1 ports find `sh` through
+`git --exec-path` when it is not on PATH (or `$env:LEDGER_SH`), so a gate step
+runs instead of skipping — and fails loudly when no `sh` exists at all.
+Git Bash provides `sh` but
 may lack `sha256sum`; if `ledger-sync` reports it missing, switch to the
 `.cmd` launcher. The shipped `.context_ledger/.gitattributes` enforces `eol=lf`,
 which fixes the `ledger-sync verify` false-positive under `core.autocrlf`

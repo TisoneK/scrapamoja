@@ -10,6 +10,115 @@ bump MINOR; wording and fixes bump PATCH.
 
 ---
 
+## 2.5.2 — 2026-12-05
+
+**The exit gate scored a step it could not execute as PASSED.** On a host with
+`git.exe` but no `sh` on PATH, every PowerShell port that delegates to the sh
+edition skipped instead of failing: `ledger-guard.ps1 exit-check` printed
+"skipped" and exited 0, and `ledger-gates.ps1` dropped the stale-row sweep's
+exit code altogether. The gate then printed `GATE PASSED` over a sweep that
+never ran — the exact path by which a session's `Working` row outlived a full
+office close and read as a live peer five days later. 2.5.1 fixed the crash that
+made the gate noisy; this fixes the silence that made it wrong. PATCH.
+
+- **A gate step that cannot run is a FAILED step.** `exit-check` now exits 1
+  with an actionable message when no POSIX sh can be found; the exit gate
+  counts a failed or unrunnable `sweep --apply` as a failed check in BOTH
+  editions (the sh edition ran it with `[ -f ... ] &&` and ignored its status);
+  and `ledger-sync verify` no longer reports "every port parses" for the sh
+  ports it never opened — with no sh it fails that check instead of skipping it.
+- **The ps1 ports find sh through git instead of trusting PATH.** New
+  `Resolve-Sh` in `ledger-guard.ps1`, `ledger-mem.ps1` and `ledger-sync.ps1`:
+  PATH first, then `git --exec-path` (Windows: `<git>/mingw64/libexec/git-core`,
+  with `sh.exe` in `<git>/bin` or `<git>/usr/bin`) walked a few parents up,
+  with `$env:LEDGER_SH` as an explicit override. A host with git but no sh on
+  PATH now runs those steps rather than skipping them. `ledger-mem.ps1 audit`
+  uses the same resolver; it stays a surfacing step, so it still only skips
+  (loudly) when there is no sh anywhere.
+- **`ledger-mem prune --apply` no longer swallows a trailing comment block.**
+  A log ending in `<!-- TEMPLATE ... -->` had that block absorbed by the last
+  entry's buffer, so archiving that entry dragged the template into
+  `archive.md` and out of the live log (it happened to this office's
+  `flaws/log.md`). Comments are now tested before the entry rules and close any
+  open segment first, in the awk and in the ps1 port.
+- Regressions: `exit-check` with no sh on PATH resolves the sh beside git and
+  runs; with no sh anywhere it fails instead of skipping; the ps1 exit gate
+  fails (and never prints `GATE PASSED`) when its sh-backed steps cannot run.
+
+## 2.5.1 — 2026-12-05
+
+**Every zero-flag PowerShell command crashed on Windows.** `ledger-sync status`,
+`update` and `migrate` with no arguments died with
+`PropertyNotFoundException: The property 'Count' cannot be found on this object`
+and wrote no output; `verify` and `lock` worked, which is why the port passed
+its own tests. PATCH.
+
+Root cause: the dispatch layer built its argument list with an `if` expression —
+`$argsRest = if ($null -eq $Rest) { @() } else { $Rest }`. An `if` expression
+assigns what its winning branch *emits*, and an empty `@()` emitted into an
+expression collapses to `$null`. That `$null` bound to
+`Parse-Update-Flags`' `[string[]]$flagArgs` parameter (a `[string[]]` bound to
+`$null` stays `$null` — it does not become `@()`), and the first
+`$flagArgs.Count` threw under `Set-StrictMode -Version Latest`. Any command
+carrying at least one flag passed a non-empty array and worked, so the defect
+covered exactly the zero-argument path — the one every command starts with.
+
+Fixes (`ledger-sync.ps1`):
+
+- `$argsRest = @($Rest)` — always an array: `$null` becomes empty, one argument
+  becomes a one-item array. Commented so it is not "simplified" back.
+- `Parse-Update-Flags` returns early on a null/empty array, so a future caller
+  cannot reintroduce the crash from another direction.
+- The help path reads its own source with `@(Get-Content ...)`: `Get-Content` on
+  a short file returns one string, and `$self[12]` on a string is the same class
+  of bug.
+
+Also fixed in the same PATCH, found while dogfooding the first
+structured-codename office — 2.4.0 taught `valid_codename` the `OF<oo>SS<ss>`
+form but left the identity machinery on `S<NNN>`:
+
+- `ledger-guard` (sh): the heartbeat scan globbed `"$_sd"/S*`, so a structured
+  codename's heartbeat was never read at all — `live_sessions` saw no session,
+  `sessions` said "no sessions registered", and the reminder never announced
+  the "several sessions are live" state. It now globs every entry and filters
+  with `valid_codename`.
+- `ledger-guard` (sh): the check-in subject parse in `git-prepare-commit-msg`
+  matched only `S<NNN>`, so an `OF<oo>SS<ss>` check-in registered no heartbeat
+  and stamped no trailer. Both forms match now, with `sed -E` (portable to
+  BSD/macOS `sed`, where `\|` alternation does not work).
+- `ledger-guard.ps1`: the no-`sh` reminder fallback wrapped `Cmd-Remind` in
+  `[void](...)`, which discarded the reminder it had just built and exited 1 —
+  a Windows host without Git's `sh` on PATH got silence instead of the protocol
+  floor. It now prints and exits 0.
+- `ledger-guard.ps1`: that fallback's board filter matched only legacy
+  `S<NNN>` codenames, so the structured form shipped in 2.4.0 was hidden from
+  it. It accepts both, like the sh edition.
+- `ledger-sync` (sh): `manifest` hashed **raw** bytes while `verify` hashes
+  **CR-stripped** content, so a manifest regenerated on a CRLF checkout (a
+  Windows clone made outside `.gitattributes`, `core.autocrlf=true`) was
+  authored against CRLF hashes — `verify` then failed on the very tree that
+  wrote it, and once committed it failed on every LF checkout too. `manifest`
+  now hashes the same CR-stripped content `verify` compares, like the ps1
+  port's `Get-LfHash`; regenerating on a CRLF tree reproduces the LF manifest
+  byte-for-byte.
+- Wording: usage and error strings that said `S<NNN>` now say `<codename>`, or
+  name both forms, so a structured-codename session is never told it is
+  invalid.
+
+Tests (`tests/run-tests.sh`): a bare `status` must exit 0 with its `core:`
+line; a bare `update` must reach its own "no update source" error rather than a
+null `.Count`; the ps1 reminder run with `sh` off PATH must print the floor,
+list an `OF<oo>SS<ss>` row, hide a `Done` row, and exit 0; an `OF<oo>SS<ss>`
+check-in must get its trailer, write its heartbeat and be listed by `sessions`;
+and regenerating the manifest on an all-CRLF copy of the tree must reproduce
+the LF manifest byte-for-byte and verify against it. Two fixture defects the
+Windows run exposed are fixed too: the source-provenance fixture now points its
+bare repo's HEAD at `main` (left on `master`, the next clone checked out nothing
+and the fixture silently tested nothing), and carries the package
+`.gitattributes` into it (under `core.autocrlf=true` the clone rewrote every
+file to CRLF, the manifest mismatched, and `update --from-upstream` correctly
+refused "a corrupt core").
+
 ## 2.5.0 — 2026-11-26
 
 **Stale roster rows are swept with a committed, cross-checkout signal.**

@@ -407,7 +407,12 @@ function Invoke-PruneApply {
     $curBuf = New-Object System.Collections.Generic.List[string]
     foreach ($raw in Get-Content -Encoding UTF8 -LiteralPath $f) {
       $line = $raw.TrimEnd("`r")
-      if (-not $inseg -and $line -match '^<!--') {
+      # An HTML comment is never entry content: close whatever segment is open
+      # first, so a trailing <!-- TEMPLATE ... --> block cannot be absorbed by
+      # the last entry and dragged into archive.md when that entry is archived.
+      # (Mirrors the awk in ledger-mem's prune_apply_one.)
+      if ($line -match '^<!--') {
+        if ($inseg) { $segments.Add([pscustomobject]@{ Lines = $curBuf; Closed = $curClosed }); $inseg = $false }
         $preamble.Add($line)
         if ($line -notmatch '-->') { $intpl = $true }
         continue
@@ -534,6 +539,32 @@ function Invoke-Prune {
   }
 }
 
+# Resolve a POSIX sh for the parts implemented once, in the sh edition. PATH is
+# not enough on Windows: a host can have git.exe with no sh on PATH, and the
+# delegating commands then quietly skipped. Fall back to the sh git itself
+# ships (`git --exec-path` names <git>/mingw64/libexec/git-core; sh.exe sits in
+# <git>/bin or <git>/usr/bin). Same resolver as ledger-guard.ps1 / ledger-gates.ps1
+# and the sync port -- keep the four copies in step.
+function Resolve-Sh {
+  if ($env:LEDGER_SH -and (Test-Path -LiteralPath $env:LEDGER_SH -PathType Leaf)) { return $env:LEDGER_SH }
+  $found = Get-Command sh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($found) { return $found.Path }
+  $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $git) { return $null }
+  $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try { $execPath = @(& $git.Path --exec-path 2>$null) } catch { $execPath = @() } finally { $ErrorActionPreference = $eap }
+  if ($LASTEXITCODE -ne 0 -or $execPath.Count -eq 0 -or -not $execPath[0]) { return $null }
+  $dir = [string]$execPath[0]
+  for ($up = 0; $up -lt 4 -and $dir; $up++) {
+    foreach ($rel in @('bin/sh.exe', 'usr/bin/sh.exe', 'sh.exe')) {
+      $candidate = Join-Path $dir $rel
+      if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    $dir = Split-Path -Parent $dir -ErrorAction SilentlyContinue
+  }
+  return $null
+}
+
 switch ($Command) {
   'check' {
     if (-not (Test-Path -LiteralPath $memoryDir)) { Say 'ledger-mem: no memory dir (nothing to check)'; exit 0 }
@@ -570,11 +601,13 @@ switch ($Command) {
     exit 0
   }
   # audit's flaw-log scan is implemented once, in the sh edition (a single awk
-  # pass): with sh on PATH (Git for Windows ships it) delegate; without it, skip
-  # cleanly so a Windows close-out is never blocked on this surfacing step.
+  # pass): delegate to a sh found on PATH or beside git; only a host with no sh
+  # anywhere skips, and this is a surfacing step, not a gate step, so it does
+  # not block a close-out.
   'audit' {
-    if (Get-Command sh -ErrorAction SilentlyContinue) { & sh (Join-Path $scriptDir 'ledger-mem') audit @RestArgs; exit $LASTEXITCODE }
-    else { if (-not ($RestArgs -contains '--brief')) { Say 'audit: needs sh on PATH for the flaw-log scan -- skipped' }; exit 0 }
+    $shPath = Resolve-Sh
+    if ($shPath) { & $shPath (Join-Path $scriptDir 'ledger-mem') audit @RestArgs; exit $LASTEXITCODE }
+    else { if (-not ($RestArgs -contains '--brief')) { Say 'audit: needs a POSIX sh (none on PATH or beside git) for the flaw-log scan -- skipped' }; exit 0 }
   }
   { $_ -in @('', '-h', '--help', 'help') } { Usage }
   default { Die "unknown command '$Command' (try: ledger-mem.ps1 help)" }

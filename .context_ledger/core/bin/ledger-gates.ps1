@@ -314,9 +314,15 @@ function Run-Gate { param([string]$RequestedGate, [string[]]$GateArgs)
     # staleness horizon is a session that left without clocking out; the local
     # heartbeat cannot see a row from another checkout, so it would read as a
     # live peer forever. The signal is committed, so this is evidence, not a
-    # guess; each removal is logged + reversible. Never blocks the gate.
+    # guess; each removal is logged + reversible. The step must actually RUN:
+    # its verdict used to be dropped, so a host without sh swept nothing and the
+    # gate still printed PASSED -- the abandoned row then outlived the office
+    # close. "Found nothing to sweep" passes; "could not sweep" fails.
     $guardPs1 = Join-Path $coreDir 'bin/ledger-guard.ps1'
-    if (Test-Path -LiteralPath $guardPs1) { Invoke-ChildScript $guardPs1 @('sweep','--apply') }
+    if (Test-Path -LiteralPath $guardPs1) {
+      Invoke-ChildScript $guardPs1 @('sweep','--apply')
+      if ($script:ChildExit -ne 0) { $failed = $true }
+    }
   }
   if ($failed) { if ($RequestedGate -eq 'pre-commit') { Clear-Pass }; Die "$RequestedGate gate failed" }
   if ($RequestedGate -eq 'pre-commit') { Record-Pass }

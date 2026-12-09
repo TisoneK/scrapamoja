@@ -312,8 +312,11 @@ run_gate() {
       # staleness horizon is a session that left without clocking out; left
       # alone it reads as a live peer forever (the local heartbeat can't see a
       # row from another checkout). The signal is committed, so this is
-      # evidence, not a guess; each removal is logged + reversible. Never blocks.
-      [ -f "$CORE_DIR/bin/ledger-guard" ] && sh "$CORE_DIR/bin/ledger-guard" sweep --apply
+      # evidence, not a guess; each removal is logged + reversible. The step must
+      # actually RUN: a sweep that errors is a failed check, not a silent pass
+      # ("found nothing to sweep" still passes), because a dropped verdict is
+      # exactly how an abandoned row outlived an office close.
+      [ -f "$CORE_DIR/bin/ledger-guard" ] && { sh "$CORE_DIR/bin/ledger-guard" sweep --apply || _failed=$((_failed + 1)); }
       ;;
   esac
   if [ "$_failed" -ne 0 ]; then

@@ -13,9 +13,9 @@
 #                       (committed Ledger-Session trailer date -- cross-checkout)
 #   sweep [--apply]     retire stale rows (dry run by default): remove the row +
 #                       log it to agents/sessions.md; the exit gate runs --apply
-#   heartbeat S<NNN> [Name]
+#   heartbeat <codename> [Name]
 #                       register / refresh a session (a check-in commit does this)
-#   release S<NNN>      drop a session's heartbeat when you end your session
+#   release <codename>  drop a session's heartbeat when you end your session
 #                       (clock out / check out / close out -- same step)
 #   push-check [range]  fail on mixed-surface commits and edited append-only logs
 #                       (the pre-push hook and CI run this)
@@ -147,8 +147,8 @@ cmd_remind() {
            say "OPEN SESSION — your row $_me is still live. Before you STOP (easy to miss right after a resume): run the Exit checklist — log agents/sessions.md, clear tasks/current.md, \`ledger-mem prune\`, \`ledger-state generate\` — then CLOCK OUT: remove your roster row + \`ledger-guard release $_me\`. A left-behind live row is the most common flaw."
          fi
        else say "No session registered in this checkout yet -- your check-in commit registers you."; fi ;;
-    1) say "Several sessions are live in this checkout ($(live_sessions | tr '\n' ' ')) and LEDGER_SESSION is not set -- prefix your commits: LEDGER_SESSION=S<NNN> git commit ..." ;;
-    *) say "LEDGER_SESSION is set but is not a codename (S<NNN>)." ;;
+    1) say "Several sessions are live in this checkout ($(live_sessions | tr '\n' ' ')) and LEDGER_SESSION is not set -- prefix your commits: LEDGER_SESSION=<codename> git commit ..." ;;
+    *) say "LEDGER_SESSION is set but is not a codename (S<NNN> or OF<oo>SS<ss>)." ;;
   esac
   _st=$(stale_rows)
   [ -n "$_st" ] && { say "Stale roster rows (heartbeat expired):"; say "$_st"; }
@@ -205,8 +205,9 @@ live_sessions() { # codenames whose heartbeat is younger than the TTL, one per l
   _sd=$(sessions_dir) || return 0
   [ -d "$_sd" ] || return 0
   _lim=$(( $(now_s) - TTL_HOURS * 3600 ))
-  for _sf in "$_sd"/S*; do
+  for _sf in "$_sd"/*; do
     [ -f "$_sf" ] || continue
+    valid_codename "$(basename -- "$_sf")" || continue
     _se=$(sess_field "$_sf" at); case "$_se" in ''|*[!0-9]*) continue ;; esac
     [ "$_se" -ge "$_lim" ] && basename -- "$_sf"
   done
@@ -323,13 +324,13 @@ cmd_sweep() {
 }
 
 cmd_heartbeat() {
-  valid_codename "${1:-}" || die "usage: ledger-guard heartbeat S<NNN> [Name]"
+  valid_codename "${1:-}" || die "usage: ledger-guard heartbeat <codename> [Name]"
   heartbeat_write "$1" "${2:-}" || die "cannot write the heartbeat"
   say "heartbeat: $1 (live for ${TTL_HOURS}h; every commit and prompt-time reminder refreshes it)"
 }
 
 cmd_release() {
-  valid_codename "${1:-}" || die "usage: ledger-guard release S<NNN>"
+  valid_codename "${1:-}" || die "usage: ledger-guard release <codename>"
   _sd=$(sessions_dir) || die "not a git repository"
   rm -f "$_sd/$1"
   say "released $1 (clock out of the roster too)"
@@ -339,8 +340,9 @@ cmd_sessions() {
   _sd=$(sessions_dir) || die "not a git repository"
   _any=0
   if [ -d "$_sd" ]; then
-    for _sf in "$_sd"/S*; do
+    for _sf in "$_sd"/*; do
       [ -f "$_sf" ] || continue
+      valid_codename "$(basename -- "$_sf")" || continue
       _any=1
       _se=$(sess_field "$_sf" at); case "$_se" in ''|*[!0-9]*) _se=0 ;; esac
       _age=$(( ($(now_s) - _se) / 60 ))
@@ -362,9 +364,9 @@ cmd_git_prepare_commit_msg() {
     *"checks in"*|*"checks back in"*)
       # the check-in commit names its author: register it (and attribute this commit to it)
       _subj=$(sed -n '1p' "$_mf")
-      _own=$(printf '%s' "$_subj" | sed -n 's/.*(\(S[0-9][0-9]*\)).*/\1/p')
+      _own=$(printf '%s' "$_subj" | sed -nE 's/.*\((S[0-9]+|OF[0-9]+SS[0-9]+)\).*/\1/p')
       if valid_codename "$_own"; then
-        _nm=$(printf '%s' "$_subj" | sed -n 's/^[^:]*: *\(.*\) (S[0-9]*).*/\1/p')
+        _nm=$(printf '%s' "$_subj" | sed -nE 's/^[^:]*: *(.*) \((S[0-9]+|OF[0-9]+SS[0-9]+)\).*/\1/p')
         heartbeat_write "$_own" "$_nm"
       else
         _own=""
@@ -377,9 +379,9 @@ cmd_git_prepare_commit_msg() {
     case "$_rc" in
       1)
         err "BLOCKED: several sessions are live in this checkout ($(live_sessions | tr '\n' ' ')) and this commit does not say which is yours."
-        err "  Prefix it:  LEDGER_SESSION=S<NNN> git commit ...   (or LEDGER_GUARD_SKIP=1 for one unattributed commit)"
+        err "  Prefix it:  LEDGER_SESSION=<codename> git commit ...   (or LEDGER_GUARD_SKIP=1 for one unattributed commit)"
         return 1 ;;
-      2) err "LEDGER_SESSION='${LEDGER_SESSION:-}' is not a codename (S<NNN>)"; return 1 ;;
+      2) err "LEDGER_SESSION='${LEDGER_SESSION:-}' is not a codename (S<NNN> or OF<oo>SS<ss>)"; return 1 ;;
     esac
     [ -n "$_sid" ] && heartbeat_write "$_sid"
   fi
