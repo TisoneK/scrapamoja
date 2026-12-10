@@ -15,14 +15,23 @@
 # Overrides (environment, at install time): SCRAPE_SKIN (default betwinner), SCRAPE_SPORT (basketball),
 # SCRAPE_EVERY (21600 s), RESULTS_EVERY (1800 s), SCRAPE_TIMEOUT (3600 s).
 #
-# Two-tier storage (ADR-5): the scraper is LOCAL-FIRST — it writes the full archive to a local
-# SQLite file and never prunes/filters the cloud (the engine owns cloud retention). To run
-# local-first AND mirror everything up to the cloud the engine reads, install with:
-#     BETB2B_STORE_MODE=mirror DATABASE_URL=<neon-url> scripts/schedule.sh install
-# BETB2B_STORE_MODE / BETB2B_DB_PATH / DATABASE_URL are passed through to the jobs when set
-# (empty = unset: default `auto` mode writes local SQLite when DATABASE_URL is absent). No secret
-# is stored in this tracked script — DATABASE_URL is expanded from the install-time environment
-# into the per-user plist under ~/Library/LaunchAgents (not tracked).
+# Storage — ZERO config for the normal case. Just run `scripts/schedule.sh install`:
+# the jobs carry no DB env of their own, so the CLI loads DATABASE_URL from
+# src/sites/betb2b/.env (load_dotenv, override=False) → `auto` mode → the shared local
+# Postgres. One command, one source of truth (.env); rotate the URL there, no reinstall.
+#
+# Override only to depart from that (validated at install — a bad combo is refused, not
+# silently installed, since it breaks every scheduled run — see B-2026-12-10-1):
+#     BETB2B_STORE_MODE   auto|local|mirror|remote  (default: unset → auto)
+#     BETB2B_DB_PATH      local SQLite file          (REQUIRED when STORE_MODE=mirror)
+#     DATABASE_URL        hosted store URL           (default: unset → from .env)
+# Two-tier/mirror (ADR-5), local-first + push to the cloud the engine reads:
+#     BETB2B_STORE_MODE=mirror BETB2B_DB_PATH=data/betb2b/odds.db DATABASE_URL=<neon-url> \
+#         scripts/schedule.sh install
+# Only non-empty overrides are written into the plist — an EMPTY key would override .env and
+# silently misroute writes (that is exactly the 2026-12-09 mirror+empty-path outage). No secret
+# lives in this tracked script; any DATABASE_URL override is expanded into the per-user plist
+# under ~/Library/LaunchAgents (not tracked).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LA="$HOME/Library/LaunchAgents"
@@ -32,11 +41,21 @@ SPORT="${SCRAPE_SPORT:-basketball}"
 EVERY="${SCRAPE_EVERY:-21600}"
 RESULTS_EVERY="${RESULTS_EVERY:-1800}"
 TIMEOUT="${SCRAPE_TIMEOUT:-3600}"
-# Local-first / two-tier passthrough (empty = unset → `auto` mode, local SQLite when no DATABASE_URL).
+# DB config is OPTIONAL (see header). Only non-empty values reach the plist; an empty key
+# would override the CLI's .env load and silently misroute writes (B-2026-12-10-1).
 STORE_MODE="${BETB2B_STORE_MODE:-}"
 DB_PATH_VAL="${BETB2B_DB_PATH:-}"
 DATABASE_URL_VAL="${DATABASE_URL:-}"
 PY="$ROOT/.venv/bin/python"
+ENV_FILE="$ROOT/src/sites/betb2b/.env"
+
+# DATABASE_URL as the installed jobs will resolve it: an explicit override wins, else the
+# CLI reads it from .env. Used only for the install-time preflight check; never printed.
+resolved_db_url() {
+  if [ -n "$DATABASE_URL_VAL" ]; then printf '%s' "$DATABASE_URL_VAL"; return 0; fi
+  [ -f "$ENV_FILE" ] || return 0
+  sed -n 's/^[[:space:]]*DATABASE_URL=//p' "$ENV_FILE" | tail -n1
+}
 
 results() {
   cd "$ROOT"
@@ -58,6 +77,10 @@ scrape() {
 
 plist() { echo "$LA/com.scrapamoja.$1.plist"; }
 install_job() {   # name interval-seconds
+  local envxtra=""   # optional DB keys — only when set, so an empty one never overrides .env
+  if [ -n "$STORE_MODE" ]; then envxtra+="    <key>BETB2B_STORE_MODE</key><string>$STORE_MODE</string>"$'\n'; fi
+  if [ -n "$DB_PATH_VAL" ]; then envxtra+="    <key>BETB2B_DB_PATH</key><string>$DB_PATH_VAL</string>"$'\n'; fi
+  if [ -n "$DATABASE_URL_VAL" ]; then envxtra+="    <key>DATABASE_URL</key><string>$DATABASE_URL_VAL</string>"$'\n'; fi
   cat > "$(plist "$1")" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -68,10 +91,7 @@ install_job() {   # name interval-seconds
     <key>SCRAPE_SKIN</key><string>$SKIN</string>
     <key>SCRAPE_SPORT</key><string>$SPORT</string>
     <key>SCRAPE_TIMEOUT</key><string>$TIMEOUT</string>
-    <key>BETB2B_STORE_MODE</key><string>$STORE_MODE</string>
-    <key>BETB2B_DB_PATH</key><string>$DB_PATH_VAL</string>
-    <key>DATABASE_URL</key><string>$DATABASE_URL_VAL</string>
-  </dict>
+${envxtra}  </dict>
   <key>StartInterval</key><integer>$2</integer>
   <key>RunAtLoad</key><false/>
   <key>StandardOutPath</key><string>$LOG</string>
@@ -86,6 +106,32 @@ PL
 case "${1:-show}" in
   install)
     [ -x "$PY" ] || { echo "no virtualenv at $PY"; exit 1; }
+    # Preflight: refuse a DB config that would break every scheduled run (B-2026-12-10-1).
+    if [ -n "$STORE_MODE" ]; then
+      case "$STORE_MODE" in
+        auto|local|mirror|remote) : ;;
+        *) echo "ERROR: BETB2B_STORE_MODE='$STORE_MODE' invalid — one of: auto local mirror remote"; exit 1 ;;
+      esac
+    fi
+    if [ "$STORE_MODE" = "mirror" ] && [ -z "$DB_PATH_VAL" ]; then
+      echo "ERROR: BETB2B_STORE_MODE=mirror needs BETB2B_DB_PATH (the local SQLite mirror file)."
+      echo "       Set it, or drop STORE_MODE for auto mode (writes to DATABASE_URL from .env)."
+      exit 1
+    fi
+    if [ "$STORE_MODE" = "remote" ] && [ -z "$(resolved_db_url)" ]; then
+      echo "ERROR: BETB2B_STORE_MODE=remote needs DATABASE_URL (none passed, none in $ENV_FILE)."
+      exit 1
+    fi
+    if [ -z "$STORE_MODE" ] || [ "$STORE_MODE" = "auto" ]; then
+      if [ -z "$(resolved_db_url)" ]; then
+        echo "WARNING: no DATABASE_URL (environment or $ENV_FILE) — jobs will write a local"
+        echo "         SQLite file nobody replays, not Postgres. Set it in .env to fix."
+      elif [ -n "$DATABASE_URL_VAL" ]; then
+        echo "db: auto mode → DATABASE_URL from the environment"
+      else
+        echo "db: auto mode → DATABASE_URL from $ENV_FILE"
+      fi
+    fi
     mkdir -p "$LA" "$HOME/Library/Logs"
     # the single job of the first version (label com.scrapamoja.betb2b) is replaced by the two below
     launchctl bootout "gui/$(id -u)/com.scrapamoja.betb2b" 2>/dev/null || true
