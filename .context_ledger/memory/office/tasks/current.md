@@ -6,6 +6,6 @@ you find a stale in-progress entry here, a prior session died mid-task —
 its roster row (if left behind) says who was here; check the session
 entry and backlog before starting.
 
-- **Session:** —
-- **Task:** (none — office idle)
-- **Status:** No active task. Last session: Kofi (S018) closed out 2026-11-28 — fixed B-2026-10-03-5 cross-process facet: new `betb2b drain-outbox` command (`7838030`). Operator then ran it: all **858** stranded rows drained to Postgres (3 passes 109+500+249, remaining 0) — fix confirmed in prod; the 5 persist payloads replayed as runs 4629–4633. B-2026-10-03-5 still open for the inline-replay deadline + exit-1 facets only. See agents/sessions.md.
+- **Session:** Jomo (S021)
+- **Task:** Scraper service down — diagnose + restore.
+- **Status:** RESOLVED. Scheduled jobs failed every run since 2026-12-09 19:03 (plists reinstalled with `BETB2B_STORE_MODE=mirror` + empty `BETB2B_DB_PATH` → `unable to open database file`; scrape rc=1, results rc=0 silent). Operator reinstalled in auto mode (direct to local Postgres). Verified: `results` run (runs 4968–4970) + full scrape **run 4972, 200 events, 37080 markets, mode=auto, rc=0**; `odds_snapshots` newest `captured_at` Nov 30 23:11 → **Dec 10 18:04 UTC**. Hardening filed B-2026-12-10-1.
