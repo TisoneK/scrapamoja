@@ -257,3 +257,17 @@ re-seeded into the new office explicitly, and nothing else carries over.
 - **Report:** none
 - **Stale row swept** 2026-12-10: Kendi (S019) was Working -- no committed activity, no heartbeat -- never acted or long gone; removed by unattributed (ledger-guard sweep).
 - **Stale row swept** 2026-12-10: Tendai (S020) was Working -- no committed activity, no heartbeat -- never acted or long gone; removed by unattributed (ledger-guard sweep).
+
+---
+## 2026-12-10 — Session 21 (Jomo/S021)
+- **Agent:** Jomo (S021) | **Model:** claude-opus-4-8 | **Platform:** Baos-Mac-mini (macOS, Claude Code desktop) | **Role:** engineer | **Core:** 2.5.2
+- **Task:** operator "svraper service is not working check the handoff" → scheduled betb2b scraper down.
+- **Commits:** product `9b5f33e` `feat(betb2b): foolproof schedule.sh install`; ledger (check-in `ebb8ba6`, STATE regens, stale-sweep S019/S020, backlog `089bfec` + B-2026-12-10-1, current.md, this entry, clock-out).
+- **Outcome:** RESOLVED + hardened.
+  - Root cause: launchd plists reinstalled 2026-12-09 19:03 with `BETB2B_STORE_MODE=mirror` + **empty** `BETB2B_DB_PATH` → mirror routes to a SQLite file at an empty path → `unable to open database file` every run (`scrape` rc=1, `results` rc=0 silent) since 19:33; no odds to Postgres (last good run 4954, Nov 30 23:11). NOT Jabari/S017's connection-refused fallback — a config footgun: the plist always emitted empty env keys; empty `STORE_MODE`→auto (ok) but empty `BETB2B_DB_PATH` breaks mirror, and empty keys also override the CLI's `.env` load (`cli/main.py` load_dotenv override=False).
+  - Fix (operational): operator reran install → auto mode. Verified: `results` runs 4968–4970; full scrape **run 4972 (200 events, 37080 markets, mode=auto, rc=0)**; `odds_snapshots` newest Nov 30 23:11 → **Dec 10 18:04 UTC**.
+  - Fix (code `9b5f33e`): `scripts/schedule.sh install` now .env-driven (bare install → auto → Postgres, one source of truth), writes only non-empty DB env keys, preflight-refuses bad configs (invalid mode / mirror-without-path / remote-without-URL), auto-without-URL warns, never prints the URL. Reinstalled live jobs on the clean config; proved bare path resolves `store_mode=auto`→Postgres.
+- **Open items:** B-2026-12-10-1 REMAINING — (1) `store_fallback` treat empty `BETB2B_DB_PATH` as unset (clear guard vs raw SQLite error); (3) `results --auto` rc≠0 on persistent write failure (rc=0 masked this outage). Related B-2026-10-04-2.
+- **Flaw:** none new. Hit the piped-gate guard once (checkpoint `| tail`) — hook-enforced + override rule; reran bare. Ran Exit checklist by hand (override: skip exit-gate auto-prune).
+- **Notes:** geo-restricted Mac (direct feed only). Swept 2 stale rows (Kendi/S019, Tendai/S020 — no activity) at check-in. Office headcount 1 (Jomo) + Achieng Done; 18 logged sessions pre-entry (limit 20) — no close.
+- **Report:** none

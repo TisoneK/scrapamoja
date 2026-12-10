@@ -5,7 +5,7 @@ at check-in and at exit. This is a DERIVED VIEW for fast orientation;
 open the file a line points at when your task needs more than the
 line gives you. Full reading order: ledger-schema.md. -->
 
-_Regenerated: 2026-12-10T17:49:26Z_
+_Regenerated: 2026-12-10T18:18:36Z_
 
 ## Standing params
 - **Core:** 2.5.2 (locked, verified 2026-12-09)
@@ -16,16 +16,15 @@ _Regenerated: 2026-12-10T17:49:26Z_
 
 ## Office — who's in, right now
 - **Achieng** (S002) — Done — Engineer: Windows gate fix + product-tree ledger-vocabulary sweep
-- **Jomo** (S021) — Working — Engineer: diagnose "scraper service not working" (per odds-scrape-stalled handoff)
 
 ## Current task
-- **—** — (none — office idle) — *No active task. Last session: Kofi (S018) closed out 2026-11-28 — fixed B-2026-10-03-5 cross-process facet: new `betb2b drain-outbox` command (`7838030`). Operator then ran it: all **858** stranded rows drained to Postgres (3 passes 109+500+249, remaining 0) — fix confirmed in prod; the 5 persist payloads replayed as runs 4629–4633. B-2026-10-03-5 still open for the inline-replay deadline + exit-1 facets only. See agents/sessions.md.*
+- **—** — (none — office idle) — *No active task. Last session: Jomo (S021) closed out 2026-12-10 — scraper service restored. Scheduled jobs failed every run since 2026-12-09 19:03 (plists had `BETB2B_STORE_MODE=mirror` + empty `BETB2B_DB_PATH` → `unable to open database file`; scrape rc=1, results rc=0 silent; no odds to Postgres Nov 30→Dec 10). Operator reinstalled auto mode; verified full scrape **run 4972, 200 events, mode=auto, rc=0**, odds fresh to Dec 10 18:04 UTC. Hardened `scripts/schedule.sh install` (`9b5f33e`): .env-driven, preflight-validated, no empty env keys. REMAINING (B-2026-12-10-1): store_fallback empty-path guard + `results --auto` non-zero rc on write failure. See agents/sessions.md.*
 
 ## Backlog — High priority (the top of the queue)
 | B-2026-10-03-1 | **linebet live re-verification with the fixes in place, in a rested window.** The cookie-header fix (`ec05ca0`), the burst-halt (`fb32cd1`/`6fa14bb`) and the pre-harvest grid wait are in but not yet proven end-to-end: tonight's address was rested by the guard after repeated challenges. Run the stored run (`scrape linebet scheduled --sport basketball --timeout 3600`), then a second run with no person present, then watch `python -m src.security status` and the per-skin rows from the Kenya brief's section 7 query. Also re-run **melbet** (its loop run was killed mid-scrape by mistake; earlier data intact). |
 | B-2026-10-04-2 | **Quota monitor is blind to the real ceiling (now low-urgency after the local-PG cutover, ADR-7).** The scraper no longer writes Neon on the operator machine (writes go to local Postgres), so the live `DiskFull` incident is resolved for production. Still a latent bug for standalone / `mirror` / `BETB2B_CLOUD_RETENTION=1` use: `quota` sums ~170 MB table sizes and reports OK while a provider refuses writes over cap (the size sum can't see WAL + un-GC'd history). Scraper fix if that mode returns: make the quota pass fail loud on a real rolled-back write probe (as `store_fallback._probe_primary_writable` does), not just the size read. Also still open: decide whether per-stat sub-games (~half the requests per event) are worth keeping for every league. |
 
-_11 medium, 1 low priority row(s) — see tasks/backlog.md_
+_12 medium, 1 low priority row(s) — see tasks/backlog.md_
 
 ## Logs at a glance — open only if your task touches these
 - flaws/log.md (protocol/.context_ledger friction): 5 entries, last added 2026-11-28
