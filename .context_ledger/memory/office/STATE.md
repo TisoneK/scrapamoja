@@ -5,10 +5,10 @@ at check-in and at exit. This is a DERIVED VIEW for fast orientation;
 open the file a line points at when your task needs more than the
 line gives you. Full reading order: ledger-schema.md. -->
 
-_Regenerated: 2026-12-09T10:47:20Z_
+_Regenerated: 2026-12-10T17:49:26Z_
 
 ## Standing params
-- **Core:** 2.5.0 (locked, verified 2026-12-09)
+- **Core:** 2.5.2 (locked, verified 2026-12-09)
 - **Target:** general sweep
 - **Scope:** discovery + review + fix all safe issues
 - **Push policy:** push to main directly after each commit
@@ -16,8 +16,7 @@ _Regenerated: 2026-12-09T10:47:20Z_
 
 ## Office — who's in, right now
 - **Achieng** (S002) — Done — Engineer: Windows gate fix + product-tree ledger-vocabulary sweep
-- **Kendi** (S019) — Working — Engineer: pull + scratch-file cleanup; standing by
-- **Tendai** (S020) — Working — Engineer: pull sync, service health check
+- **Jomo** (S021) — Working — Engineer: diagnose "scraper service not working" (per odds-scrape-stalled handoff)
 
 ## Current task
 - **—** — (none — office idle) — *No active task. Last session: Kofi (S018) closed out 2026-11-28 — fixed B-2026-10-03-5 cross-process facet: new `betb2b drain-outbox` command (`7838030`). Operator then ran it: all **858** stranded rows drained to Postgres (3 passes 109+500+249, remaining 0) — fix confirmed in prod; the 5 persist payloads replayed as runs 4629–4633. B-2026-10-03-5 still open for the inline-replay deadline + exit-1 facets only. See agents/sessions.md.*
