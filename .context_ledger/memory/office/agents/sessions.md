@@ -255,3 +255,5 @@ re-seeded into the new office explicitly, and nothing else carries over.
 - **Notes:** geo-restricted Mac (direct feed only). Office headcount 2 (Kofi live + Achieng Done) at check-in (limit 20) — no close needed. Did not run `ledger-gates run exit` auto-prune (override: it buries open flaws); ran the checklist manually.
 - **Post-close (same day, operator ran the command):** `betb2b drain-outbox` → **858 queued → 858 drained → 0 remaining**, status `drained`. Multi-pass loop confirmed working in prod (3 passes: 109 + 500 + 249; first pass capped by the 60 s time budget on the big persist payloads). The 5 persist payloads replayed as runs 4629–4633 (200 events each). Fix confirmed end-to-end; the cross-process facet of B-2026-10-03-5 is closed (inline-replay deadline + exit-1 facets remain).
 - **Report:** none
+- **Stale row swept** 2026-12-10: Kendi (S019) was Working -- no committed activity, no heartbeat -- never acted or long gone; removed by unattributed (ledger-guard sweep).
+- **Stale row swept** 2026-12-10: Tendai (S020) was Working -- no committed activity, no heartbeat -- never acted or long gone; removed by unattributed (ledger-guard sweep).
