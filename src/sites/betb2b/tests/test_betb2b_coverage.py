@@ -627,3 +627,124 @@ def test_a_match_with_only_player_statistics_is_not_asked_again(conn):
     run2 = store.begin_backfill_run(conn, "linebet", "x")
     store.record_coverage(conn, run2, "E1", "linebet", "match_stats", "offered")
     assert store.events_missing_match_stats(conn) == []
+
+
+# --------------------------------------------------------------------------- #
+# Live-score promotion: results the statisticfeed never resolves (minor leagues)
+# --------------------------------------------------------------------------- #
+def _live_result(at, *, start, score_home, score_away, status="live", is_live=True, period=None):
+    """A live-board scrape of one event carrying a live score (so persist records an
+    ``event_states`` row with that score). ``period`` is the live period label (the board
+    shows "Game finished" for an ended match)."""
+    return {
+        "skin": "linebet", "action": "list_live", "url": "u", "extracted_at": at,
+        "success": True, "event_count": 1, "events": [{
+            "event_id": "E1", "sport": "basketball", "sport_id": 3, "competition": "L",
+            "league_id": 1, "home": "Alpha", "away": "Beta", "start_time": start,
+            "is_live": is_live, "status": status, "period": period,
+            "score_home": score_home, "score_away": score_away,
+            "markets": [],
+        }],
+    }
+
+
+def _giveup(conn):
+    """statisticfeed has already answered 'no result' for E1 (a not_offered marker)."""
+    run = store.begin_backfill_run(conn, "linebet", "results")
+    store.record_results_no_data(conn, run, ["E1"], "linebet")
+
+
+def test_promote_live_results_scores_a_finished_minor_league_game(conn):
+    """A finished game statisticfeed won't resolve, seen live, gets its last live
+    score promoted to a final result with a result_live coverage row."""
+    old = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    store.persist_result(_live_result("2026-10-03T12:00:00+00:00", start=old,
+                                      score_home=88, score_away=77), conn=conn)
+    _giveup(conn)                                                   # statisticfeed: no result
+    assert store.promote_live_results(conn, "linebet", currently_live_ids=set()) == 1
+    row = _q(conn, "SELECT result_status, final_score_home, final_score_away, winner FROM events")[0]
+    assert row == (3, 88, 77, 1)
+    cov = _q(conn, "SELECT status FROM coverage WHERE dataset='result' AND status='result_live'")
+    assert cov == [("result_live",)]
+    # idempotent: already scored, nothing more to promote
+    assert store.promote_live_results(conn, "linebet", currently_live_ids=set()) == 0
+
+
+def test_promote_live_results_needs_statisticfeed_to_have_given_up(conn):
+    """Without a not_offered marker (statisticfeed may still resolve it), the live
+    score is NOT promoted — the authoritative feed is never pre-empted."""
+    old = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    store.persist_result(_live_result("2026-10-03T12:00:00+00:00", start=old,
+                                      score_home=88, score_away=77), conn=conn)
+    assert store.promote_live_results(conn, "linebet", currently_live_ids=set()) == 0
+    assert _q(conn, "SELECT result_status FROM events")[0][0] is None
+
+
+def test_promote_live_results_skips_a_still_playing_game(conn):
+    """A game still on the live board (in currently_live_ids) and NOT labelled finished is
+    not promoted even if it is old and marked not_offered — it has not finished."""
+    old = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    store.persist_result(_live_result("2026-10-03T12:00:00+00:00", start=old,
+                                      score_home=50, score_away=48, period="3rd quarter"), conn=conn)
+    _giveup(conn)
+    assert store.promote_live_results(conn, "linebet", currently_live_ids={"E1"}) == 0
+    assert _q(conn, "SELECT result_status FROM events")[0][0] is None
+
+
+def test_promote_live_results_uses_a_game_finished_snapshot_even_while_listed(conn):
+    """When the live board labels the period 'Game finished', the score is final — promote it
+    immediately, without waiting for the game to drop off the board (currently_live_ids)."""
+    old = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    store.persist_result(_live_result("2026-10-03T12:00:00+00:00", start=old,
+                                      score_home=99, score_away=90, period="Game finished"), conn=conn)
+    _giveup(conn)
+    assert store.promote_live_results(conn, "linebet", currently_live_ids={"E1"}) == 1
+    assert _q(conn, "SELECT result_status, final_score_home, final_score_away FROM events")[0] == (3, 99, 90)
+
+
+def test_promote_live_results_skips_when_no_live_score_was_captured(conn):
+    """A game never seen live (prematch only, no live event_states score) cannot be
+    promoted — there is no score to promote."""
+    old = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    store.persist_result(_result("2026-10-03T12:00:00+00:00", start=old), conn=conn)
+    _giveup(conn)
+    assert store.promote_live_results(conn, "linebet", currently_live_ids=set()) == 0
+    assert _q(conn, "SELECT result_status FROM events")[0][0] is None
+
+
+class _FakeLiveScraper:
+    """Returns a canned list_live scrape dict — exercises the CLI capture glue
+    (keys, persist, promote) without a network."""
+    def __init__(self, result):
+        self._result = result
+        self.skin = SimpleNamespace(base_url="u", features={"h2h": True, "stats": True, "stat_ids": True})
+
+    async def scrape(self, *, action):
+        return self._result
+
+
+def test_capture_live_results_cli_persists_the_score_then_promotes_on_finish(tmp_path, monkeypatch):
+    """End-to-end CLI glue: a live pass records the score; once statisticfeed gives up
+    and the game drops off the live board, the next pass promotes the captured score."""
+    import asyncio
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    from src.sites.betb2b.cli.main import _capture_live_results
+    db = str(tmp_path / "odds.db")
+    old = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    live = _FakeLiveScraper(_live_result("2026-10-03T12:00:00+00:00", start=old,
+                                         score_home=91, score_away=85))
+    # 1st pass: game still live → score captured, nothing to promote yet
+    asyncio.run(_capture_live_results(live, db, "linebet"))
+    conn = store.init_db(db)
+    assert _q(conn, "SELECT result_status FROM events")[0][0] is None
+    run = store.begin_backfill_run(conn, "linebet", "results")
+    store.record_results_no_data(conn, run, ["E1"], "linebet")          # statisticfeed: no result
+    conn.close()
+    # 2nd pass: game has ended → off the live board → promote the last live score
+    gone = _FakeLiveScraper({"skin": "linebet", "action": "list_live", "url": "u",
+                             "extracted_at": "2026-10-03T15:00:00+00:00", "success": True,
+                             "event_count": 0, "events": []})
+    asyncio.run(_capture_live_results(gone, db, "linebet"))
+    conn = store.init_db(db)
+    assert _q(conn, "SELECT result_status, final_score_home, final_score_away FROM events")[0] == (3, 91, 85)
+    conn.close()

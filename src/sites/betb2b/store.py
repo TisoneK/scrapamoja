@@ -1817,6 +1817,73 @@ def events_needing_results(conn, *, min_age_seconds: float = 9000.0, limit: int 
     return out
 
 
+def _live_period_is_final(period) -> bool:
+    """True when a live snapshot's period label marks the game as OVER — the live board
+    shows "Game finished" (seen across betb2b skins) for an ended match, so that snapshot's
+    score is the true final. Matched loosely to also catch "finished" / "ended" / "full time"."""
+    if not period or not isinstance(period, str):
+        return False
+    p = period.lower()
+    return "finish" in p or "ended" in p or "full time" in p or "full-time" in p
+
+
+def promote_live_results(conn, skin: str, *, currently_live_ids=frozenset(),
+                         min_age_seconds: float = 9000.0, at: Optional[str] = None) -> int:
+    """Promote the last-seen LIVE score to a final result for finished matches the
+    retained results feed will never resolve, and return how many were promoted.
+
+    The results pass reads final scores only from statisticfeed ``v1/Game``, which
+    covers major leagues but answers "no data" for minor ones (France National 1,
+    China D-League, the G-League, …). Their scores are only ever on the live board,
+    so once the game ends they are lost unless captured live. This bridges that gap.
+
+    A match qualifies when ALL hold: past ``min_age``, still ``result_status IS NULL``,
+    not an Alternative listing, statisticfeed has already answered "no result" for it
+    (a ``result``/``not_offered`` coverage row — so we never pre-empt the authoritative
+    feed, which stays the source for leagues it covers), and we captured at least one live
+    ``event_states`` row carrying a score. Finished is read two ways: the live board labels
+    an ended game's period "Game finished" (see :func:`_live_period_is_final`) — the score
+    then is the true final, promoted even while the game lingers on the board; otherwise the
+    game is taken as finished once it has dropped off the board (``currently_live_ids``). The
+    latest live score becomes the final result (``result_status = 3`` via :func:`record_result`,
+    so the placeholder / forfeit guard still applies) with a ``result_live`` coverage row marking
+    provenance. The live score is read across skins — a game's score is universal (unlike odds)."""
+    now = datetime.now(timezone.utc)
+    cutoff = _ts_for(conn, (now - timedelta(seconds=min_age_seconds)).isoformat())
+    live = {str(i) for i in currently_live_ids}
+    cands = _run_sql(conn,
+        "SELECT e.event_id FROM events e "
+        "WHERE e.start_time IS NOT NULL AND e.start_time < :c "
+        "AND e.result_status IS NULL AND COALESCE(e.is_alternative, FALSE) = FALSE "
+        "AND EXISTS (SELECT 1 FROM coverage cv WHERE cv.event_id = e.event_id "
+        "            AND cv.dataset = 'result' AND cv.status = 'not_offered') "
+        "ORDER BY e.start_time", {"c": cutoff}).fetchall()
+    at = at or now.isoformat()
+    promoted = 0
+    rid = None
+    for (eid,) in cands:
+        row = _run_sql(conn,
+            "SELECT score_home, score_away, period FROM event_states "
+            "WHERE event_id = :e AND COALESCE(is_live, FALSE) = TRUE "
+            "AND score_home IS NOT NULL AND score_away IS NOT NULL "
+            "ORDER BY state_id DESC LIMIT 1", {"e": str(eid)}).fetchone()
+        if not row:
+            continue
+        # Still playing — on the board and not yet labelled finished: wait for the final.
+        if str(eid) in live and not _live_period_is_final(row[2]):
+            continue
+        sh, sa = _as_int(row[0]), _as_int(row[1])
+        if sh is None or sa is None:
+            continue
+        winner = 1 if sh > sa else (2 if sa > sh else 0)
+        record_result(conn, eid, score_home=sh, score_away=sa, winner=winner, status=3, at=at)
+        if rid is None:
+            rid = begin_backfill_run(conn, skin, "results_live", at=at)
+        record_coverage(conn, rid, eid, skin, "result", "result_live", at=at)
+        promoted += 1
+    return promoted
+
+
 def events_by_ids(conn, event_ids):
     """(event_id, stat_game_id, result_status) for the given stored events — the work list of an
     on-demand ``results --event`` run. Ids the store does not know are simply absent."""

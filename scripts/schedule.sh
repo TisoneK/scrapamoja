@@ -13,7 +13,15 @@
 #                                        HANDOFF-scrapamoja-early-odds-cadence.md (B-2026-10-11-2).
 #   com.scrapamoja.results  every 30 min: `results <skin> --auto` (final scores of finished games only;
 #                                        no odds scrape — cheap, uncapped, see `results --help`)
-# All three are direct mode (data fetching only, no page loads), so they are allowed on a geo-restricted
+#   com.scrapamoja.live     every 5 min : `results <skin> --live` — scrape the live board, record each
+#                                        live match's score, then promote the last-seen live score to a
+#                                        final result for finished matches statisticfeed never resolves
+#                                        (minor leagues: France National 1, China D-League, G-League, …).
+#                                        Those scores are ONLY ever on the live board, so a game must be
+#                                        seen live before it drops off; the short cadence is what catches
+#                                        it. The promoted score is the last one seen live — tune LIVE_EVERY
+#                                        down for a tighter (closer-to-buzzer) final.
+# All four are direct mode (data fetching only, no page loads), so they are allowed on a geo-restricted
 # machine; none uses --ingest (the engine reads Neon itself). The Mac must be awake and you must be
 # logged in for launchd jobs to fire.
 #
@@ -23,7 +31,7 @@
 #
 # Overrides (environment, at install time): SCRAPE_SKIN (default betwinner), SCRAPE_SPORT (basketball),
 # SCRAPE_EVERY (21600 s), ODDS_EVERY (1800 s), ODDS_SKIP (1500 s), RESULTS_EVERY (1800 s),
-# SCRAPE_TIMEOUT (3600 s). Keep ODDS_SKIP a little below ODDS_EVERY so every cycle re-polls
+# LIVE_EVERY (300 s), SCRAPE_TIMEOUT (3600 s). Keep ODDS_SKIP a little below ODDS_EVERY so every cycle re-polls
 # (an event scraped last cycle is just over ODDS_SKIP old when the next cycle fires).
 #
 # Storage — ZERO config for the normal case. Just run `scripts/schedule.sh install`:
@@ -53,6 +61,7 @@ EVERY="${SCRAPE_EVERY:-21600}"
 ODDS_EVERY="${ODDS_EVERY:-1800}"
 ODDS_SKIP="${ODDS_SKIP:-1500}"
 RESULTS_EVERY="${RESULTS_EVERY:-1800}"
+LIVE_EVERY="${LIVE_EVERY:-300}"
 TIMEOUT="${SCRAPE_TIMEOUT:-3600}"
 # DB config is OPTIONAL (see header). Only non-empty values reach the plist; an empty key
 # would override the CLI's .env load and silently misroute writes (B-2026-12-10-1).
@@ -99,6 +108,17 @@ odds() {
   "$PY" -m src.sites.betb2b.cli scrape "$SKIN" scheduled --sport "$SPORT" --direct \
     --no-subgames --no-results --skip-processed "$ODDS_SKIP" --timeout "$TIMEOUT" || rc=$?
   echo "=== $(date -u +%FT%TZ) odds $SKIN $SPORT done rc=$rc"
+  return $rc
+}
+
+# Scrape the live board, record live scores, and promote finished minor-league games'
+# last-seen live score to a final result (statisticfeed never resolves those leagues).
+live() {
+  cd "$ROOT"
+  echo "=== $(date -u +%FT%TZ) live $SKIN $SPORT start"
+  local rc=0
+  "$PY" -m src.sites.betb2b.cli results "$SKIN" --sport "$SPORT" --live || rc=$?
+  echo "=== $(date -u +%FT%TZ) live $SKIN $SPORT done rc=$rc"
   return $rc
 }
 
@@ -167,21 +187,23 @@ case "${1:-show}" in
     install_job scrape "$EVERY"
     install_job odds "$ODDS_EVERY"
     install_job results "$RESULTS_EVERY"
+    install_job live "$LIVE_EVERY"
     echo "log: $LOG" ;;
   uninstall)
-    for j in scrape odds results betb2b; do
+    for j in scrape odds results live betb2b; do
       launchctl bootout "gui/$(id -u)/com.scrapamoja.$j" 2>/dev/null || true; rm -f "$(plist "$j")"
     done
     echo "uninstalled the scraper jobs" ;;
   scrape) scrape ;;
   odds) odds ;;
   results) results --auto ;;
+  live) live ;;
   event) results --event "${2:?usage: scripts/schedule.sh event <id>}" ;;
   show)
-    for j in scrape odds results; do
+    for j in scrape odds results live; do
       [ -f "$(plist "$j")" ] && echo "installed: $j" || echo "not installed: $j"
       launchctl print "gui/$(id -u)/com.scrapamoja.$j" 2>/dev/null | grep -E "state =|run interval|last exit" || true
     done
     echo "log: $LOG" ;;
-  *) echo "usage: scripts/schedule.sh install|uninstall|show|scrape|odds|results|event <id>"; exit 2 ;;
+  *) echo "usage: scripts/schedule.sh install|uninstall|show|scrape|odds|results|live|event <id>"; exit 2 ;;
 esac

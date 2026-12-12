@@ -316,6 +316,43 @@ async def _update_results(scraper, db_target: str, skin_name: str, *,
         print(f"  [{skin_name}] WARNING: results update failed: {exc}", file=sys.stderr)
 
 
+async def _capture_live_results(scraper, db_target: str, skin_name: str, *,
+                                min_age_seconds: float = 9000.0) -> None:
+    """Scrape the live board, record each live match's score into ``event_states``, then
+    promote the last-seen live score to a final result for finished matches the retained
+    results feed never resolves (minor leagues). Direct feed only — no pages, so it is
+    allowed on a geo-restricted machine. See :func:`store.promote_live_results`."""
+    from src.sites.betb2b import store
+    try:
+        # Lean capture: scores come from the live board itself; skip the heavy per-event
+        # H2H / stats / stat-id enrichment (the stricter statisticfeed endpoints) so this
+        # stays cheap enough for a short cadence. Restore the flags afterwards.
+        feats = scraper.skin.features
+        saved = {k: feats.get(k, True) for k in ("h2h", "stats", "stat_ids")}
+        for k in saved:
+            feats[k] = False
+        try:
+            result = await scraper.scrape(action="list_live")   # already a BetB2BScrapeResult dict
+        finally:
+            feats.update(saved)
+        events = (result or {}).get("events") or []
+        live_ids = {str(e.get("event_id")) for e in events if e.get("event_id")}
+        if events:
+            store.persist_result(result, db_target)
+        at = datetime.now(timezone.utc).isoformat()
+        conn = store.init_db(db_target)
+        try:
+            promoted = store.promote_live_results(
+                conn, skin_name, currently_live_ids=live_ids,
+                min_age_seconds=min_age_seconds, at=at)
+        finally:
+            conn.close()
+        print(f"  [{skin_name}] live-capture: {len(live_ids)} live scores recorded → "
+              f"{promoted} finished match(es) scored from the live board", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 — best-effort, like the other passes
+        print(f"  [{skin_name}] WARNING: live capture failed: {exc}", file=sys.stderr)
+
+
 async def _record_pending_results(scraper, db_target: str, skin_name: str, pending) -> None:
     """Fetch and record the final result (and per-period scores) of the matches that are due."""
     from src.sites.betb2b import store
@@ -810,6 +847,11 @@ class BetB2BCLI:
         rs_.add_argument("--auto", action="store_true",
                          help="Every stored match that should have finished (2.5 h after start) "
                               "and has no result yet, plus their period scores and statistics")
+        rs_.add_argument("--live", action="store_true",
+                         help="Capture the live board (direct feed, no pages) and record live scores; "
+                              "then promote the last-seen live score to a final result for finished "
+                              "matches statisticfeed never resolves (minor leagues). Run it on a short "
+                              "cadence so a game is seen live before it drops off the board.")
         rs_.add_argument("--event", action="append", default=[], metavar="ID",
                          help="Only this stored match (repeatable); ignores its age")
         rs_.add_argument("--set", action="append", default=[], metavar="ID=HOME-AWAY",
@@ -1184,15 +1226,16 @@ class BetB2BCLI:
         (data fetching only), so it is allowed on a geo-restricted machine."""
         from src.sites.betb2b import BetB2BScraper, store
 
-        if not (args.event or args.auto or args.set or args.give_up):
-            print("results: give --auto (every due match), --event ID (that match only), "
+        if not (args.event or args.auto or args.live or args.set or args.give_up):
+            print("results: give --auto (every due match), --live (capture live scores + promote "
+                  "finished minor-league games), --event ID (that match only), "
                   "--set ID=HOME-AWAY or --give-up ID", file=sys.stderr)
             return 2
         skin_name = args.skin_pos or args.skin
         db_target = args.db or db_path()
         if args.set or args.give_up:
             rc = self._manual_results(store, db_target, skin_name, args.set, args.give_up)
-            if rc or not (args.event or args.auto):
+            if rc or not (args.event or args.auto or args.live):
                 return rc
         skin = _load_skin(skin_name)
         async with BetB2BScraper(skin, sport=args.sport, direct=True) as scraper:
@@ -1212,8 +1255,10 @@ class BetB2BCLI:
                     if st == 3:
                         print(f"  [{skin_name}] {e}: result already stored", file=sys.stderr)
                 await _record_pending_results(scraper, db_target, skin_name, todo)
-            else:
+            if args.auto:
                 await _update_results(scraper, db_target, skin_name, limit=args.limit)
+            if args.live:
+                await _capture_live_results(scraper, db_target, skin_name)
         return 0
 
     @staticmethod
