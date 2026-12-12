@@ -53,7 +53,6 @@ is your stable session tag.
 | Name | Codename | Model | Doing | Status | Status detail |
 |------|----------|-------|-------|--------|---------------|
 | Achieng | S002 | deepseek/deepseek-flash | Engineer: Windows gate fix + product-tree ledger-vocabulary sweep | Done | Shipped: `tools/gates/pytest.sh` + portable `gates.conf` launcher (`80220d6`, `698d297`) — both gate runners PASS on Windows; tree sweep clean outside the managed entry points |
-| Neema | S022 | claude-opus-4-8 | Engineer: early-odds-cadence handoff — re-poll upcoming events so `odds_snapshots` holds a line-movement timeline (B-2026-10-11-2 / B-2026-12-11-1) | Working | Delivered + verified: `com.scrapamoja.odds` 30-min re-poll added to `schedule.sh` (`bdacbc2`), HANDOFF-RESPONSE written (`b03bf0e`); run 5078 proved upcoming single-point 513→462. On branch, pushed. Awaiting: merge to main + operator re-run `schedule.sh install` (from the MAIN checkout — worktree has no .env) to activate. |
 
 **Keep your Status cells current — that is what the board is for.** The
 next live worker reads it to know at a glance what a peer has finished,

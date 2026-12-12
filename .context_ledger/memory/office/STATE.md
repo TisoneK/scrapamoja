@@ -5,7 +5,7 @@ at check-in and at exit. This is a DERIVED VIEW for fast orientation;
 open the file a line points at when your task needs more than the
 line gives you. Full reading order: ledger-schema.md. -->
 
-_Regenerated: 2026-12-12T05:22:21Z_
+_Regenerated: 2026-12-12T05:49:07Z_
 
 ## Standing params
 - **Core:** 2.5.2 (locked, verified 2026-12-11)
@@ -16,10 +16,9 @@ _Regenerated: 2026-12-12T05:22:21Z_
 
 ## Office — who's in, right now
 - **Achieng** (S002) — Done — Engineer: Windows gate fix + product-tree ledger-vocabulary sweep
-- **Neema** (S022) — Working — Engineer: early-odds-cadence handoff — re-poll upcoming events so `odds_snapshots` hold…
 
 ## Current task
-- **—** — (none — office idle) — *No active task. Last session: Jomo (S021) closed out 2026-12-10 — scraper service restored. Scheduled jobs failed every run since 2026-12-09 19:03 (plists had `BETB2B_STORE_MODE=mirror` + empty `BETB2B_DB_PATH` → `unable to open database file`; scrape rc=1, results rc=0 silent; no odds to Postgres Nov 30→Dec 10). Operator reinstalled auto mode; verified full scrape **run 4972, 200 events, mode=auto, rc=0**, odds fresh to Dec 10 18:04 UTC. Hardened `scripts/schedule.sh install` (`9b5f33e`): .env-driven, preflight-validated, no empty env keys. REMAINING (B-2026-12-10-1): store_fallback empty-path guard + `results --auto` non-zero rc on write failure. See agents/sessions.md.*
+- **—** — (none — office idle) — *No active task. Last session: Neema (S022) closed out 2026-12-11 — early-odds-cadence handoff DELIVERED + verified live on main. Added `com.scrapamoja.odds` 30-min launchd job to `scripts/schedule.sh` (`bdacbc2`): `scrape scheduled --direct --no-subgames --no-results --skip-processed <ODDS_SKIP>` re-polls every upcoming event across the whole pre-match window so `odds_snapshots` builds a line-movement time-series (same event_id, append; stops at tip); no scraper/store change (reuses `unprocessed_ids`). Merged PR #4 (`84f838d`); reinstalled 3 jobs from the MAIN checkout (auto mode, .env URL); kickstarted odds → **run 5079** (200 events, mode=auto, rc=0) live; upcoming single-point events 513→439, 2-4pt 19→116. `HANDOFF-RESPONSE-early-odds-cadence.md` to engine. REMAINING (B-2026-12-10-1): store_fallback empty-path guard + `results --auto` non-zero rc. See agents/sessions.md Session 22.*
 
 ## Backlog — High priority (the top of the queue)
 | B-2026-10-03-1 | **linebet live re-verification with the fixes in place, in a rested window.** The cookie-header fix (`ec05ca0`), the burst-halt (`fb32cd1`/`6fa14bb`) and the pre-harvest grid wait are in but not yet proven end-to-end: tonight's address was rested by the guard after repeated challenges. Run the stored run (`scrape linebet scheduled --sport basketball --timeout 3600`), then a second run with no person present, then watch `python -m src.security status` and the per-skin rows from the Kenya brief's section 7 query. Also re-run **melbet** (its loop run was killed mid-scrape by mistake; earlier data intact). |
