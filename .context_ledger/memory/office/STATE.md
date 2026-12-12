@@ -5,7 +5,7 @@ at check-in and at exit. This is a DERIVED VIEW for fast orientation;
 open the file a line points at when your task needs more than the
 line gives you. Full reading order: ledger-schema.md. -->
 
-_Regenerated: 2026-12-12T06:16:55Z_
+_Regenerated: 2026-12-12T06:57:46Z_
 
 ## Standing params
 - **Core:** 2.5.2 (locked, verified 2026-12-11)
@@ -16,10 +16,10 @@ _Regenerated: 2026-12-12T06:16:55Z_
 
 ## Office — who's in, right now
 - **Achieng** (S002) — Done — Engineer: Windows gate fix + product-tree ledger-vocabulary sweep
-- **Otieno** (S023) — Working — Engineer: diagnose results lag — finished games unscored for hours despite 30-min resul…
+- **Otieno** (S023) — Working — Engineer: live-score→results bridge for minor leagues the statisticfeed never resolves
 
 ## Current task
-- **Otieno (S023)** — DIAGNOSE results lag — finished games unscored for hours despite 30-min results poll. — *DIAGNOSED (read-only, live local-PG). Root cause found; awaiting operator decision on fix approach before building.*
+- **Otieno (S023)** — DIAGNOSE results lag — finished games unscored for hours despite 30-min results poll. — *BUILT + PUSHED (`ee5f2fa`, PR #5 → main) + verified live. Operator chose approach (A), betb2b live capture. Awaiting OK to DEPLOY (merge PR #5 + reinstall jobs incl. new `com.scrapamoja.live` from the MAIN checkout — B-2026-12-10-1 lesson: never the worktree, which has no .env).*
 
 ## Backlog — High priority (the top of the queue)
 | B-2026-10-03-1 | **linebet live re-verification with the fixes in place, in a rested window.** The cookie-header fix (`ec05ca0`), the burst-halt (`fb32cd1`/`6fa14bb`) and the pre-harvest grid wait are in but not yet proven end-to-end: tonight's address was rested by the guard after repeated challenges. Run the stored run (`scrape linebet scheduled --sport basketball --timeout 3600`), then a second run with no person present, then watch `python -m src.security status` and the per-skin rows from the Kenya brief's section 7 query. Also re-run **melbet** (its loop run was killed mid-scrape by mistake; earlier data intact). |
@@ -28,7 +28,7 @@ _Regenerated: 2026-12-12T06:16:55Z_
 _12 medium, 1 low priority row(s) — see tasks/backlog.md_
 
 ## Logs at a glance — open only if your task touches these
-- flaws/log.md (protocol/.context_ledger friction): 5 entries, last added 2026-11-28
+- flaws/log.md (protocol/.context_ledger friction): 6 entries, last added 2026-12-11
 - inefficiencies/log.md (project code/env friction): 5 entries, last added 2026-11-01
 - plans/decisions.md (ADRs in force — respected, not relitigated): 8 entries, last added 2026-11-01
 

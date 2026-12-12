@@ -84,3 +84,12 @@ names them), and roll-up candidates.
 - **Root cause:** unchanged — `prune_apply_one` closes a multi-flaw block on any one `fixed` Status line (see Baraka's entry).
 - **Recovery:** `git checkout -- flaws/log.md` + removed the generated `archive.md` (nothing committed). Open flaws intact.
 - **Status:** open (upstream) — now **promoted to an override** (`overrides/rules.md`): run the exit gate, but never commit its auto-prune move without checking it didn't archive an open block; prefer the manual Exit checklist. Stop re-logging; this is the last repeat entry.
+
+
+---
+## 2026-12-11 — Otieno (S023) / claude-opus-4-8 (Session 23)
+- **Flaw:** new store SQL used `is_live = 1`; failed on Postgres (`operator does not exist: boolean = integer`) — `event_states.is_live` is INTEGER in the raw-SQLite schema but BOOLEAN under the ORM/Postgres schema. The dual-backend tests did NOT catch it: the `conn` fixture's "orm" param is SQLite-via-`DATABASE_URL=sqlite://`, so BOTH test backends are SQLite. Caught only by a live run against the real local Postgres.
+- **Symptom:** `results --live` promote pass logged `WARNING: live capture failed: operator does not exist: boolean = integer` (rc still 0 — best-effort), promoting nothing. Would have silently never scored a single live-sourced result in production.
+- **Root cause:** test "both backends" is really "SQLite twice." Postgres-only typing (boolean vs int, operator availability) is invisible to the suite. Fixed SQL to the codebase's portable idiom `COALESCE(is_live, FALSE) = TRUE` (as `events_needing_results` already uses `= FALSE`).
+- **Suggested fix:** (a) a smoke-test backend that is real Postgres (CI service container) so boolean/type/operator drift is caught; or (b) a lint for raw `= 0`/`= 1` against known BOOLEAN columns in store SQL; meanwhile (c) rule of thumb: boolean columns always `COALESCE(col, FALSE) = TRUE/FALSE`, never `= 1`/`= 0`. Verify new store SQL with a live Postgres run, not just the suite.
+- **Status:** fixed in-session (`ee5f2fa`) + verified clean on live Postgres; test-infra gap (SQLite-only "orm" backend) open.
