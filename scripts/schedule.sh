@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
-# Install / remove / show the betb2b background jobs (macOS launchd). Two independent jobs:
-#   com.scrapamoja.scrape   every 6 h : `scrape <skin> scheduled --sport <sport> --direct` (odds for new
-#                                        games, then the results/period/statistics/H2H backfill passes)
+# Install / remove / show the betb2b background jobs (macOS launchd). Three independent jobs:
+#   com.scrapamoja.scrape   every 6 h : `scrape <skin> scheduled --sport <sport> --direct` (odds +
+#                                        sub-games for new games, then the results/period/statistics/H2H
+#                                        backfill passes — the full, heavy pass)
+#   com.scrapamoja.odds     every 30 min: `scrape <skin> scheduled --direct --no-subgames --no-results
+#                                        --skip-processed <ODDS_SKIP>` — a cheap main-market re-poll of
+#                                        every UPCOMING event whose odds are older than ODDS_SKIP, so
+#                                        `odds_snapshots` accumulates a line-movement TIME-SERIES per
+#                                        event (early listing → kickoff) instead of a single capture.
+#                                        1 GetGameZip/event, no sub-games, no backfill; stops at tip
+#                                        (started events are skipped). See the engine handoff
+#                                        HANDOFF-scrapamoja-early-odds-cadence.md (B-2026-10-11-2).
 #   com.scrapamoja.results  every 30 min: `results <skin> --auto` (final scores of finished games only;
 #                                        no odds scrape — cheap, uncapped, see `results --help`)
-# Both are direct mode (data fetching only, no page loads), so they are allowed on a geo-restricted
-# machine; neither uses --ingest (the engine reads Neon itself). The Mac must be awake and you must be
+# All three are direct mode (data fetching only, no page loads), so they are allowed on a geo-restricted
+# machine; none uses --ingest (the engine reads Neon itself). The Mac must be awake and you must be
 # logged in for launchd jobs to fire.
 #
 #   scripts/schedule.sh install | uninstall | show
-#   scripts/schedule.sh scrape | results      one run now, in the foreground
+#   scripts/schedule.sh scrape | odds | results   one run now, in the foreground
 #   scripts/schedule.sh event <id>            results for just that stored match, now
 #
 # Overrides (environment, at install time): SCRAPE_SKIN (default betwinner), SCRAPE_SPORT (basketball),
-# SCRAPE_EVERY (21600 s), RESULTS_EVERY (1800 s), SCRAPE_TIMEOUT (3600 s).
+# SCRAPE_EVERY (21600 s), ODDS_EVERY (1800 s), ODDS_SKIP (1500 s), RESULTS_EVERY (1800 s),
+# SCRAPE_TIMEOUT (3600 s). Keep ODDS_SKIP a little below ODDS_EVERY so every cycle re-polls
+# (an event scraped last cycle is just over ODDS_SKIP old when the next cycle fires).
 #
 # Storage — ZERO config for the normal case. Just run `scripts/schedule.sh install`:
 # the jobs carry no DB env of their own, so the CLI loads DATABASE_URL from
@@ -39,6 +50,8 @@ LOG="$HOME/Library/Logs/scrapamoja-scrape.log"
 SKIN="${SCRAPE_SKIN:-betwinner}"
 SPORT="${SCRAPE_SPORT:-basketball}"
 EVERY="${SCRAPE_EVERY:-21600}"
+ODDS_EVERY="${ODDS_EVERY:-1800}"
+ODDS_SKIP="${ODDS_SKIP:-1500}"
 RESULTS_EVERY="${RESULTS_EVERY:-1800}"
 TIMEOUT="${SCRAPE_TIMEOUT:-3600}"
 # DB config is OPTIONAL (see header). Only non-empty values reach the plist; an empty key
@@ -75,6 +88,20 @@ scrape() {
   return $rc
 }
 
+# Cheap main-market re-poll of upcoming events, so odds_snapshots builds a line-movement
+# time-series (early listing → kickoff) rather than one capture. No sub-games, no results/
+# H2H/stats backfill; --skip-processed re-polls only events whose odds are older than
+# ODDS_SKIP, and the scraper skips events that have already started.
+odds() {
+  cd "$ROOT"
+  echo "=== $(date -u +%FT%TZ) odds $SKIN $SPORT start"
+  local rc=0
+  "$PY" -m src.sites.betb2b.cli scrape "$SKIN" scheduled --sport "$SPORT" --direct \
+    --no-subgames --no-results --skip-processed "$ODDS_SKIP" --timeout "$TIMEOUT" || rc=$?
+  echo "=== $(date -u +%FT%TZ) odds $SKIN $SPORT done rc=$rc"
+  return $rc
+}
+
 plist() { echo "$LA/com.scrapamoja.$1.plist"; }
 install_job() {   # name interval-seconds
   local envxtra=""   # optional DB keys — only when set, so an empty one never overrides .env
@@ -91,6 +118,7 @@ install_job() {   # name interval-seconds
     <key>SCRAPE_SKIN</key><string>$SKIN</string>
     <key>SCRAPE_SPORT</key><string>$SPORT</string>
     <key>SCRAPE_TIMEOUT</key><string>$TIMEOUT</string>
+    <key>ODDS_SKIP</key><string>$ODDS_SKIP</string>
 ${envxtra}  </dict>
   <key>StartInterval</key><integer>$2</integer>
   <key>RunAtLoad</key><false/>
@@ -137,21 +165,23 @@ case "${1:-show}" in
     launchctl bootout "gui/$(id -u)/com.scrapamoja.betb2b" 2>/dev/null || true
     rm -f "$LA/com.scrapamoja.betb2b.plist"
     install_job scrape "$EVERY"
+    install_job odds "$ODDS_EVERY"
     install_job results "$RESULTS_EVERY"
     echo "log: $LOG" ;;
   uninstall)
-    for j in scrape results betb2b; do
+    for j in scrape odds results betb2b; do
       launchctl bootout "gui/$(id -u)/com.scrapamoja.$j" 2>/dev/null || true; rm -f "$(plist "$j")"
     done
     echo "uninstalled the scraper jobs" ;;
   scrape) scrape ;;
+  odds) odds ;;
   results) results --auto ;;
   event) results --event "${2:?usage: scripts/schedule.sh event <id>}" ;;
   show)
-    for j in scrape results; do
+    for j in scrape odds results; do
       [ -f "$(plist "$j")" ] && echo "installed: $j" || echo "not installed: $j"
       launchctl print "gui/$(id -u)/com.scrapamoja.$j" 2>/dev/null | grep -E "state =|run interval|last exit" || true
     done
     echo "log: $LOG" ;;
-  *) echo "usage: scripts/schedule.sh install|uninstall|show|scrape|results|event <id>"; exit 2 ;;
+  *) echo "usage: scripts/schedule.sh install|uninstall|show|scrape|odds|results|event <id>"; exit 2 ;;
 esac
