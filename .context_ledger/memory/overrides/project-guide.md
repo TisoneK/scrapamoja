@@ -154,8 +154,15 @@ The most important active work. `src/sites/betb2b/` is a **parameterised base sc
 asks the source only for stored matches that should have finished (2.5 h after start) and have no result, uncapped
 (the pass inside `scrape` is capped at 200, oldest first), then fills their period scores and statistics;
 `--event ID` (repeatable) does just that stored match whatever its age. Direct mode only. `scripts/schedule.sh install`
-sets up two launchd jobs: `com.scrapamoja.scrape` (full scrape, every 6 h) and `com.scrapamoja.results`
-(`results --auto`, every 30 min); `scripts/schedule.sh show` lists them.
+sets up three launchd jobs: `com.scrapamoja.scrape` (full scrape + sub-games + backfills, every 6 h),
+`com.scrapamoja.odds` (every 30 min: `scrape ... --direct --no-subgames --no-results --skip-processed <ODDS_SKIP>` —
+a cheap main-market re-poll of every upcoming event whose odds are older than `ODDS_SKIP`, so `odds_snapshots` builds
+a line-movement **time-series** per event from early listing to kickoff, not a single capture; 1 `GetGameZip`/event,
+started events skipped), and `com.scrapamoja.results` (`results --auto`, every 30 min); `scripts/schedule.sh show`
+lists them. The odds job is the concrete form of the engine's early-odds-cadence ask (handoff
+`HANDOFF-scrapamoja-early-odds-cadence.md`, B-2026-10-11-2); it leans entirely on existing flags + `unprocessed_ids`'
+`refresh_window` — no scraper/store change. Overrides at install: `ODDS_EVERY` (1800 s), `ODDS_SKIP` (1500 s; keep it
+below `ODDS_EVERY` so every cycle re-polls).
 
 **Matches the source does not cover** (small leagues, e.g. Philippines NCAA): `results --set ID=HOME-AWAY` fills a
 score typed in by a person (stored as finished, plus a `result_manual` coverage row so it is never mistaken for a
