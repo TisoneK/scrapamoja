@@ -2,15 +2,7 @@
 # Do not edit by hand. If core fails verify, `ledger-sync rollback`
 # restores the version recorded here from git history.
 version=2.5.2
-verified=2026-12-09
-source_kind=upstream
-source_state=in-sync
-source_url=https://github.com/TisoneK/context-ledger.git
-source_path=C:/Users/tison/Dev/context-ledger
-source_ref=main
-source_commit=5eeabfea396a691e828116c51c2efb6335c3eac0
-source_version=2.5.2
-source_checked=2026-12-09
+verified=2026-12-11
 installed_version=2.5.2
 installed_from_version=2.5.0
 installed_kind=upstream
@@ -18,3 +10,11 @@ installed_url=https://github.com/TisoneK/context-ledger.git
 installed_path=C:/Users/tison/Dev/context-ledger
 installed_commit=5eeabfea396a691e828116c51c2efb6335c3eac0
 installed_on=2026-12-09
+source_kind=upstream
+source_state=in-sync
+source_url=https://github.com/TisoneK/context-ledger.git
+source_path=
+source_ref=main
+source_commit=5eeabfea396a691e828116c51c2efb6335c3eac0
+source_version=2.5.2
+source_checked=2026-12-11
