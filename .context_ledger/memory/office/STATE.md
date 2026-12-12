@@ -5,10 +5,10 @@ at check-in and at exit. This is a DERIVED VIEW for fast orientation;
 open the file a line points at when your task needs more than the
 line gives you. Full reading order: ledger-schema.md. -->
 
-_Regenerated: 2026-12-10T18:18:36Z_
+_Regenerated: 2026-12-12T05:22:21Z_
 
 ## Standing params
-- **Core:** 2.5.2 (locked, verified 2026-12-09)
+- **Core:** 2.5.2 (locked, verified 2026-12-11)
 - **Target:** general sweep
 - **Scope:** discovery + review + fix all safe issues
 - **Push policy:** push to main directly after each commit
@@ -16,6 +16,7 @@ _Regenerated: 2026-12-10T18:18:36Z_
 
 ## Office — who's in, right now
 - **Achieng** (S002) — Done — Engineer: Windows gate fix + product-tree ledger-vocabulary sweep
+- **Neema** (S022) — Working — Engineer: early-odds-cadence handoff — re-poll upcoming events so `odds_snapshots` hold…
 
 ## Current task
 - **—** — (none — office idle) — *No active task. Last session: Jomo (S021) closed out 2026-12-10 — scraper service restored. Scheduled jobs failed every run since 2026-12-09 19:03 (plists had `BETB2B_STORE_MODE=mirror` + empty `BETB2B_DB_PATH` → `unable to open database file`; scrape rc=1, results rc=0 silent; no odds to Postgres Nov 30→Dec 10). Operator reinstalled auto mode; verified full scrape **run 4972, 200 events, mode=auto, rc=0**, odds fresh to Dec 10 18:04 UTC. Hardened `scripts/schedule.sh install` (`9b5f33e`): .env-driven, preflight-validated, no empty env keys. REMAINING (B-2026-12-10-1): store_fallback empty-path guard + `results --auto` non-zero rc on write failure. See agents/sessions.md.*
