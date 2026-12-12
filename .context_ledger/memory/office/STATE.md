@@ -5,7 +5,7 @@ at check-in and at exit. This is a DERIVED VIEW for fast orientation;
 open the file a line points at when your task needs more than the
 line gives you. Full reading order: ledger-schema.md. -->
 
-_Regenerated: 2026-12-12T06:57:46Z_
+_Regenerated: 2026-12-12T07:02:56Z_
 
 ## Standing params
 - **Core:** 2.5.2 (locked, verified 2026-12-11)
@@ -16,10 +16,9 @@ _Regenerated: 2026-12-12T06:57:46Z_
 
 ## Office — who's in, right now
 - **Achieng** (S002) — Done — Engineer: Windows gate fix + product-tree ledger-vocabulary sweep
-- **Otieno** (S023) — Working — Engineer: live-score→results bridge for minor leagues the statisticfeed never resolves
 
 ## Current task
-- **Otieno (S023)** — DIAGNOSE results lag — finished games unscored for hours despite 30-min results poll. — *BUILT + PUSHED (`ee5f2fa`, PR #5 → main) + verified live. Operator chose approach (A), betb2b live capture. Awaiting OK to DEPLOY (merge PR #5 + reinstall jobs incl. new `com.scrapamoja.live` from the MAIN checkout — B-2026-12-10-1 lesson: never the worktree, which has no .env).*
+- **—** — (none — office idle) — *No active task. Last session: Otieno (S023) closed out 2026-12-11 — results-lag fix DELIVERED + DEPLOYED live. Root: the results pass read final scores ONLY from statisticfeed `v1/Game`, which 204s minor leagues (France National 1, China D-League, G-League…), and NO job scraped the live board → those games' live scores were never captured and are unrecoverable post-game. Fix (`ee5f2fa`, PR #5 merge `9a85d6a`): `results <skin> --live` scrapes the live board, records live scores, and promotes the last-seen live score to `result_status=3` (+`result_live` coverage) for finished games statisticfeed gave up on (finish = board 'Game finished' label or dropped off the board); new 5-min launchd job `com.scrapamoja.live`. 11 new tests both backends + full 473 suite green; verified live (93–95 scores/pass); deployed from the MAIN checkout (4 jobs, auto mode), launchd live run rc=0. FORWARD-ONLY: the ~62 already-stuck games ended pre-feature, unrecoverable from source (`results --set ID=H-A` or engine scores). Logged a flaw: dual-backend tests are SQLite-twice so a Postgres boolean bug slipped through (caught by live run). B-2026-12-10-1 still open. See agents/sessions.md Session 23.*
 
 ## Backlog — High priority (the top of the queue)
 | B-2026-10-03-1 | **linebet live re-verification with the fixes in place, in a rested window.** The cookie-header fix (`ec05ca0`), the burst-halt (`fb32cd1`/`6fa14bb`) and the pre-harvest grid wait are in but not yet proven end-to-end: tonight's address was rested by the guard after repeated challenges. Run the stored run (`scrape linebet scheduled --sport basketball --timeout 3600`), then a second run with no person present, then watch `python -m src.security status` and the per-skin rows from the Kenya brief's section 7 query. Also re-run **melbet** (its loop run was killed mid-scrape by mistake; earlier data intact). |
