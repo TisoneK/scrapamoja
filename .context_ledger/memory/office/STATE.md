@@ -5,10 +5,10 @@ at check-in and at exit. This is a DERIVED VIEW for fast orientation;
 open the file a line points at when your task needs more than the
 line gives you. Full reading order: ledger-schema.md. -->
 
-_Regenerated: 2026-12-12T06:57:46Z_
+_Regenerated: 2026-12-15T01:16:40Z_
 
 ## Standing params
-- **Core:** 2.5.2 (locked, verified 2026-12-11)
+- **Core:** 2.5.2 (locked, verified 2026-12-15)
 - **Target:** general sweep
 - **Scope:** discovery + review + fix all safe issues
 - **Push policy:** push to main directly after each commit
@@ -16,6 +16,7 @@ _Regenerated: 2026-12-12T06:57:46Z_
 
 ## Office — who's in, right now
 - **Achieng** (S002) — Done — Engineer: Windows gate fix + product-tree ledger-vocabulary sweep
+- **Baraka** (S024) — Working — Engineer: pull + start scraper services (Windows)
 - **Otieno** (S023) — Working — Engineer: live-score→results bridge for minor leagues the statisticfeed never resolves
 
 ## Current task
