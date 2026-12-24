@@ -5,7 +5,7 @@ at check-in and at exit. This is a DERIVED VIEW for fast orientation;
 open the file a line points at when your task needs more than the
 line gives you. Full reading order: ledger-schema.md. -->
 
-_Regenerated: 2026-12-24T09:58:57Z_
+_Regenerated: 2026-12-24T10:06:00Z_
 
 ## Standing params
 - **Core:** 2.5.2 (locked, verified 2026-12-11)
@@ -18,10 +18,9 @@ _Regenerated: 2026-12-24T09:58:57Z_
 - **Achieng** (S002) — Done — Engineer: Windows gate fix + product-tree ledger-vocabulary sweep
 - **Baraka** (S024) — Working — Engineer: pull + start scraper services (Windows)
 - **Otieno** (S023) — Working — Engineer: live-score→results bridge for minor leagues the statisticfeed never resolves
-- **Zuri** (S025) — Working — Engineer: odds_snapshots 3-state collapse (engine handoff 2026-12-24-odds-snapshots-3stat…
 
 ## Current task
-- **Zuri (S025)** — Engine handoff `2026-12-24-odds-snapshots-3state` — collapse append-only `odds_snapshots` (grew to ~16 GB/72M rows, crashed local Postgre… — *BUILT + PUSHED as **PR #6** (`claude/odds-snapshots-3state`). Full gate green. Awaiting operator OK to MERGE + DEPLOY.*
+- **_none — idle._** — _none in progress._ — *Last closed: Zuri (S025) delivered engine handoff `2026-12-24-odds-snapshots-3state` — odds_snapshots bounded-state collapse, merged to main (PR #6, merge `1a0bcd1`). Postgres migration (cols `state`/`sel_key` + unique `ux_odds_state`) auto-applies on the next scheduled connect from the MAIN checkout; no data migration, launchd unchanged.*
 
 ## Backlog — High priority (the top of the queue)
 | B-2026-10-03-1 | **linebet live re-verification with the fixes in place, in a rested window.** The cookie-header fix (`ec05ca0`), the burst-halt (`fb32cd1`/`6fa14bb`) and the pre-harvest grid wait are in but not yet proven end-to-end: tonight's address was rested by the guard after repeated challenges. Run the stored run (`scrape linebet scheduled --sport basketball --timeout 3600`), then a second run with no person present, then watch `python -m src.security status` and the per-skin rows from the Kenya brief's section 7 query. Also re-run **melbet** (its loop run was killed mid-scrape by mistake; earlier data intact). |
@@ -30,7 +29,7 @@ _Regenerated: 2026-12-24T09:58:57Z_
 _12 medium, 1 low priority row(s) — see tasks/backlog.md_
 
 ## Logs at a glance — open only if your task touches these
-- flaws/log.md (protocol/.context_ledger friction): 6 entries, last added 2026-12-11
+- flaws/log.md (protocol/.context_ledger friction): 3 entries, last added 2026-11-28
 - inefficiencies/log.md (project code/env friction): 5 entries, last added 2026-11-01
 - plans/decisions.md (ADRs in force — respected, not relitigated): 8 entries, last added 2026-11-01
 

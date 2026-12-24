@@ -2,7 +2,7 @@
 # Do not edit by hand. If core fails verify, `ledger-sync rollback`
 # restores the version recorded here from git history.
 version=2.5.2
-verified=2026-12-11
+verified=2026-12-24
 installed_version=2.5.2
 installed_from_version=2.5.0
 installed_kind=upstream

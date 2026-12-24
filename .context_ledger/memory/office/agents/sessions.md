@@ -285,3 +285,23 @@ re-seeded into the new office explicitly, and nothing else carries over.
 - **Flaw:** none new. Hit the piped-gate guard once (gate behind a pipe) — hook-enforced + override; reran bare. Worktree had no `.venv`/`.env` (harness isolation): built a 3.12 venv via `uv venv --python 3.12` + `uv pip install --only-binary cryptography -e .[dev]` to pass the pytest gate; installed launchd jobs from the main checkout, not the worktree. Base-checkout Edit blocked by harness hook → did close-out in the worktree then ff'd main.
 - **Notes:** geo-restricted Mac (direct only). Worktree session — feature reached main via PR #4; close-out ff'd to main. Office headcount: Neema + Achieng(Done); 18 logged pre-entry (limit 20) — no close. Ran Exit checklist by hand (override: skip exit-gate auto-prune).
 - **Report:** `HANDOFF-RESPONSE-early-odds-cadence.md` (to scorewise-engine)
+
+
+---
+## 2026-12-24 — Session 25 (Zuri/S025)
+- **Agent:** Zuri (S025) | **Model:** claude-opus-4-8 | **Platform:** Baos-Mac-mini (macOS, Claude Code desktop) | **Role:** engineer | **Core:** 2.5.2
+- **Task:** operator "do the recent handoff" → engine handoff 2026-12-24-odds-snapshots-3state: collapse append-only odds_snapshots (grew ~16 GB/72M rows, crashed local PG 2026-12-22) to bounded states/selection at the scraper write path.
+- **Commits (merged to main via PR #6, merge `1a0bcd1`):** product `0bd0d42` feat 3-state collapse, `200becc` docs HANDOFF-RESPONSE; ledger `2d27851` check-in, `78c0892` STATE, `fbf83ae` status, + this close-out.
+- **Outcome:** DELIVERED + merged to main.
+  - Model: per selection, rows deduped on `(event_id,skin,sel_key,state)` via new unique index `ux_odds_state` — `open` (first price, write-once) / `current` (latest, upsert on change) / `final` (closing price, write-once when closed = suspended | kickoff passed | withdrawn) / `peak` (max price, store-once/update-on-new-max). Both backends: `store.py` (sqlite/mirror) + `store_orm.py` (shared PG, dialect `on_conflict`). New cols `state`/`sel_key` added idempotently (`_ADDED_COLUMNS`/`_ADDED_COLUMNS_PG` + index in `_ensure_columns`, read-only-DB tolerant). Reads (`latest_odds`,`_last_odds`,`cross_skin_odds`) scoped current/legacy so `MAX(snap_id)` still resolves latest; `line_movement` returns retained states.
+  - Deploy: migration auto-applies on next Postgres connect from the MAIN checkout (B-2026-12-10-1). No data migration; legacy NULL-state ticks retired by existing 7d retention; launchd unchanged.
+  - Operator decisions (handoff open Qs): peak=KEEP (4th state); apply EVERYWHERE (both backends); opening ts = `open.captured_at`; no intermediate state.
+  - Constraint honoured: temporal collapse only — every line/selection still stored (reduced-risk intact); existing cols/names untouched (engine/web read path unchanged).
+  - Note: handoff premise "no write-time dedup / one row per run" was imprecise — change-only dedup already existed (key scope,market,sel,line); growth was ∝ price MOVES, still unbounded/selection. Collapse caps ~3-4/selection.
+  - Verified: new tests both backends (peak-after-drift, final on suspend/kickoff/withdraw, per-selection bound) + existing tick-count tests updated to bounded-state model; full pre-commit gate green. `migrate_sqlite_to_postgres.py` copies cols dynamically → no change.
+- **Open items:** none new. B-2026-12-10-1 (store_fallback empty-path guard; `results --auto` non-zero rc) still open — untouched.
+- **Flaw:** none new. Hit the piped-gate guard and the "staged tree changed since pre-commit pass" hook once each (re-ran gate bare / re-staged then re-ran) — both known + hook-enforced.
+- **Notes:** geo-restricted Mac (direct feed only). Live peer Baraka/S024 on unrelated Windows task — NOT swept (fresh check-in). Otieno/S023 row stale 12d (never logged a session entry) — left for the exit-gate sweep.
+- **Report:** `HANDOFF-RESPONSE-odds-snapshots-3state.md` (to scorewise-engine)
+- **Stale row swept** 2026-12-24: Baraka (S024) was Working -- no committed activity, no heartbeat -- never acted or long gone; removed by unattributed (ledger-guard sweep).
+- **Stale row swept** 2026-12-24: Otieno (S023) was Working -- last seen 12d ago, past the 72h horizon; removed by unattributed (ledger-guard sweep).
