@@ -17,7 +17,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import Connection, func, select
+from sqlalchemy import Connection, func, or_, select
 from sqlalchemy import text as sa_text
 from sqlalchemy.dialects.postgresql import insert as _pg_insert
 from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
@@ -62,6 +62,8 @@ _ADDED_COLUMNS_PG = [
     ("events", "canonical_event_id", "TEXT"),
     ("odds_snapshots", "subject", "TEXT"),
     ("odds_snapshots", "period", "TEXT"),
+    ("odds_snapshots", "state", "TEXT"),
+    ("odds_snapshots", "sel_key", "TEXT"),
     ("h2h_games", "kind", "TEXT"),
     ("h2h_games", "result_flag", "TEXT"),
 ]
@@ -85,16 +87,28 @@ def _ensure_columns(eng) -> None:
             existing = set()
         if col not in existing:
             missing.append((table, col, typ))
+    # The odds 3-state dedup target: a unique index over the selection identity.
+    # Created after its columns exist; IF NOT EXISTS so a redeploy runs no DDL.
+    ux = ("CREATE UNIQUE INDEX IF NOT EXISTS ux_odds_state "
+          "ON odds_snapshots (event_id, skin, sel_key, state)")
     if not missing:
+        # Columns already present on a prior deploy — still make sure the index
+        # exists (it may have been added in a release after the columns).
+        try:
+            with eng.begin() as c:
+                c.execute(text(ux))
+        except Exception as e:  # noqa: BLE001 — read-only DB: log and carry on
+            logger.warning("could not create ux_odds_state (read-only DB?): %s", e)
         return
     try:
         with eng.begin() as c:
             for table, col, typ in missing:
                 c.execute(text(f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {typ}'))
+            c.execute(text(ux))
     except Exception as e:  # noqa: BLE001
         # A read-only DB (e.g. over-quota Supabase) can't ALTER — log and carry
         # on so the app still starts and serves reads instead of crash-looping.
-        logger.warning("could not add columns %s (read-only DB?): %s", missing, e)
+        logger.warning("could not add columns %s / index (read-only DB?): %s", missing, e)
 
 
 def _get_engine():
@@ -145,6 +159,26 @@ def _dt(v: Any) -> Optional[datetime]:
 def _match(col, val):
     """NULL-safe equality (mirrors SQLite ``IS``) portable across dialects."""
     return col.is_(None) if val is None else col == val
+
+
+def _sel_key(scope, market_id, selection_name, line, subject, period) -> str:
+    """NOT-NULL selection identity — the odds 3-state dedup key (mirrors
+    store._sel_key). None → empty so sel_key never carries a NULL."""
+    return "\x1f".join(
+        "" if p is None else str(p)
+        for p in (scope, market_id, selection_name, line, subject, period))
+
+
+def _started(start_time, at) -> bool:
+    """True once capture time ``at`` has reached kickoff ``start_time`` — a close
+    signal for the ``final`` state. Defensive: unparseable → False."""
+    s, a = _dt(start_time), _dt(at)
+    if not (s and a):
+        return False
+    try:
+        return a >= s
+    except TypeError:  # naive/aware mismatch
+        return False
 
 
 # --------------------------------------------------------------------------- #
@@ -342,12 +376,16 @@ def _last_periods_bulk(conn, event_ids, skin):
 
 
 def _last_odds_bulk(conn, event_ids, skin):
+    """Latest (price, is_suspended) per selection — the ``current`` state row (or
+    a legacy NULL-state tick, newest by snap_id). Never open/peak/final, whose
+    snap_id can exceed the in-place-updated current row."""
     if not event_ids:
         return {}
+    is_cur = or_(_odds.c.state == "current", _odds.c.state.is_(None))
     sub = select(
         _odds.c.event_id, _odds.c.scope, _odds.c.market_id, _odds.c.selection_name,
         _odds.c.line, func.max(_odds.c.snap_id).label("mx")
-    ).where(_odds.c.event_id.in_(event_ids), _odds.c.skin == skin).group_by(
+    ).where(_odds.c.event_id.in_(event_ids), _odds.c.skin == skin, is_cur).group_by(
         _odds.c.event_id, _odds.c.scope, _odds.c.market_id,
         _odds.c.selection_name, _odds.c.line).subquery()
     rows = conn.execute(select(
@@ -358,6 +396,32 @@ def _last_odds_bulk(conn, event_ids, skin):
     for r in rows:
         out.setdefault(r[0], {})[(r[1], r[2], r[3], r[4])] = (
             r[5], bool(r[6]) if r[6] is not None else False)
+    return out
+
+
+def _odds_meta_bulk(conn, event_ids, skin):
+    """``{event_id: {sel_key: {'open': bool, 'final': bool, 'peak': float|None}}}``
+    — the retained open/final/peak facts the write path needs to decide, without
+    a per-selection round-trip, what is already written and the stored peak."""
+    if not event_ids:
+        return {}
+    rows = conn.execute(select(
+        _odds.c.event_id, _odds.c.sel_key, _odds.c.state, _odds.c.price
+    ).where(
+        _odds.c.event_id.in_(event_ids), _odds.c.skin == skin,
+        _odds.c.sel_key.isnot(None),
+        _odds.c.state.in_(("open", "final", "peak")),
+    )).all()
+    out: Dict[str, Dict[str, dict]] = {}
+    for ev_id, sk, st, price in rows:
+        m = out.setdefault(ev_id, {}).setdefault(
+            sk, {"open": False, "final": False, "peak": None})
+        if st == "open":
+            m["open"] = True
+        elif st == "final":
+            m["final"] = True
+        elif st == "peak":
+            m["peak"] = price
     return out
 
 
@@ -402,7 +466,14 @@ def persist_result(conn: Connection, result: Dict[str, Any]) -> int:
     league_cache: Dict[Any, Any] = {}
     market_cache: Dict[Any, Any] = {}
     team_cache: Dict[Any, Any] = {}
-    odds_batch: List[dict] = []
+    # Odds 3-state (+peak) collapse: one upsert batch per state (open/final are
+    # write-once → DO NOTHING; current/peak → DO UPDATE). Keyed by
+    # (event_id, sel_key) so a repeat within a batch collapses (ON CONFLICT
+    # cannot touch a row twice in one statement).
+    odds_open: Dict[Any, dict] = {}
+    odds_current: Dict[Any, dict] = {}
+    odds_final: Dict[Any, dict] = {}
+    odds_peak: Dict[Any, dict] = {}
     period_batch: List[dict] = []
     stat_batch: List[dict] = []
     cov_batch: List[dict] = []
@@ -427,6 +498,7 @@ def persist_result(conn: Connection, result: Dict[str, Any]) -> int:
     last_states = _last_states_bulk(conn, all_ids, skin)
     last_periods_all = _last_periods_bulk(conn, all_ids, skin)
     last_odds_all = _last_odds_bulk(conn, all_ids, skin)
+    odds_meta_all = _odds_meta_bulk(conn, all_ids, skin)
     last_cov_all = _last_coverage_bulk(conn, all_ids)
     from .store import _h2h_have, _h2h_key, load_team_aliases
     h2h_have = _h2h_have(conn, all_ids)
@@ -523,11 +595,43 @@ def persist_result(conn: Connection, result: Dict[str, Any]) -> int:
                 home_score=row[1], away_score=row[2], captured_at=at))
             last_periods[pk] = row
 
-        # facts: odds (only when a selection's price/suspension changed) → batch
+        # facts: odds — bounded states per selection (open/current/final/peak),
+        # deduped on (event_id, skin, sel_key, state), not a tick row per change.
+        # See engine handoff 2026-12-24-odds-snapshots-3state.
         last_odds = last_odds_all.get(event_id, {})
+        odds_meta = odds_meta_all.setdefault(event_id, {})
+        start_time = ev.get("start_time")
         skip_facts = event_id in superseded_ids
         seen_scopes: set = set()
         current_keys: set = set()
+
+        def _fold_odds(market_id, name, line, scope, subject, period, price, susp, *,
+                       closed, raw_t):
+            sk = _sel_key(scope, market_id, name, line, subject, period)
+            key = (scope, market_id, name, line)
+            meta = odds_meta.setdefault(sk, {"open": False, "final": False, "peak": None})
+            prev = last_odds.get(key)
+
+            def _row(state, p, sp, rt):
+                return dict(run_id=run_id, event_id=event_id, skin=skin, market_id=market_id,
+                            selection_name=name, line=line, price=p, is_suspended=sp,
+                            raw_t=rt, scope=scope, captured_at=at, subject=subject,
+                            period=period, state=state, sel_key=sk)
+
+            if not meta["open"]:
+                odds_open[(event_id, sk)] = _row("open", price, susp, raw_t)
+                meta["open"] = True
+            if meta["peak"] is None or price > meta["peak"]:
+                odds_peak[(event_id, sk)] = _row("peak", price, susp, raw_t)
+                meta["peak"] = price if meta["peak"] is None else max(meta["peak"], price)
+            if closed and not meta["final"]:
+                fp = prev[0] if prev is not None else price
+                odds_final[(event_id, sk)] = _row("final", fp, True, None)
+                meta["final"] = True
+            if prev != (price, susp):
+                odds_current[(event_id, sk)] = _row("current", price, susp, raw_t)
+                last_odds[key] = (price, susp)
+
         for m in ([] if skip_facts else ev.get("markets") or []):
             market_id = _market_c(m.get("name"), m.get("market_type"), m.get("raw_g"))
             scope = m.get("scope") or "FULL_MATCH"
@@ -538,28 +642,20 @@ def persist_result(conn: Connection, result: Dict[str, Any]) -> int:
                     continue
                 price = float(price)
                 susp = bool(s.get("is_suspended"))
-                key = (scope, market_id, s.get("name"), s.get("line"))
                 seen_scopes.add(scope)
-                current_keys.add(key)
-                if last_odds.get(key) == (price, susp):
-                    continue
-                odds_batch.append(dict(
-                    run_id=run_id, event_id=event_id, skin=skin, market_id=market_id,
-                    selection_name=s.get("name"), line=s.get("line"), price=price,
-                    is_suspended=susp, raw_t=_as_int(s.get("raw_t")), scope=scope, captured_at=at,
-                    subject=subject, period=period))
-                last_odds[key] = (price, susp)
+                current_keys.add((scope, market_id, s.get("name"), s.get("line")))
+                closed = susp or _started(start_time, at)
+                _fold_odds(market_id, s.get("name"), s.get("line"), scope, subject, period,
+                           price, susp, closed=closed, raw_t=_as_int(s.get("raw_t")))
         for key, price in removed_selections(last_odds, seen_scopes, current_keys):
-            # The line is gone from the source: store it suspended so it is not read as live.
+            # The line is gone from the source: it has closed. Record the final
+            # (last) price and mark current suspended so it is not read as live.
             if key[1] not in market_names:
                 market_names[key[1]] = conn.execute(
                     select(_markets.c.name).where(_markets.c.market_id == key[1])).scalar()
             subject, period = classify(market_names[key[1]], key[0])
-            odds_batch.append(dict(
-                run_id=run_id, event_id=event_id, skin=skin, market_id=key[1],
-                selection_name=key[2], line=key[3], price=price, is_suspended=True, raw_t=None,
-                scope=key[0], captured_at=at, subject=subject, period=period))
-            last_odds[key] = (price, True)
+            _fold_odds(key[1], key[2], key[3], key[0], subject, period, price, True,
+                       closed=True, raw_t=None)
 
         # facts: H2H (+ enrich teams dim). Games are accumulated and inserted in
         # one batch after the loop — each game's periods carry the game's list
@@ -653,8 +749,31 @@ def persist_result(conn: Connection, result: Dict[str, Any]) -> int:
     # One executemany per fact type — the big round-trip saving.
     if period_batch:
         conn.execute(_periods.insert(), period_batch)
-    if odds_batch:
-        conn.execute(_odds.insert(), odds_batch)
+    # Odds: one upsert statement per state. open/final are write-once
+    # (DO NOTHING); current/peak replace in place (peak only on a higher price).
+    _ut = ["event_id", "skin", "sel_key", "state"]  # the ux_odds_state index
+    if odds_open:
+        st = _ins(conn)(_odds)
+        conn.execute(st.on_conflict_do_nothing(index_elements=_ut), list(odds_open.values()))
+    if odds_final:
+        st = _ins(conn)(_odds)
+        conn.execute(st.on_conflict_do_nothing(index_elements=_ut), list(odds_final.values()))
+    if odds_current:
+        st = _ins(conn)(_odds)
+        st = st.on_conflict_do_update(index_elements=_ut, set_={
+            "price": st.excluded.price, "is_suspended": st.excluded.is_suspended,
+            "raw_t": st.excluded.raw_t, "captured_at": st.excluded.captured_at,
+            "run_id": st.excluded.run_id})
+        conn.execute(st, list(odds_current.values()))
+    if odds_peak:
+        st = _ins(conn)(_odds)
+        st = st.on_conflict_do_update(
+            index_elements=_ut,
+            set_={"price": st.excluded.price, "is_suspended": st.excluded.is_suspended,
+                  "raw_t": st.excluded.raw_t, "captured_at": st.excluded.captured_at,
+                  "run_id": st.excluded.run_id},
+            where=st.excluded.price > _odds.c.price)
+        conn.execute(st, list(odds_peak.values()))
     # H2H games in one batched INSERT...RETURNING (was one round-trip per game).
     # SQLAlchemy's insertmanyvalues returns ids in input order, so zip them back
     # to each game's periods to fill the FK.
@@ -676,8 +795,9 @@ def persist_result(conn: Connection, result: Dict[str, Any]) -> int:
     for name, t in _marks:
         parts.append(f"{name} {t - prev:.1f}s")
         prev = t
-    logger.info("persist run %s (skin=%s): %d events, %d odds → Postgres [%s]",
-                run_id, skin, len(events), len(odds_batch), ", ".join(parts))
+    _odds_writes = len(odds_open) + len(odds_current) + len(odds_final) + len(odds_peak)
+    logger.info("persist run %s (skin=%s): %d events, %d odds-state writes → Postgres [%s]",
+                run_id, skin, len(events), _odds_writes, ", ".join(parts))
     return run_id
 
 
@@ -862,8 +982,12 @@ def counts(conn) -> Dict[str, int]:
 
 
 def latest_odds(conn, event_id, *, skin=None):
+    # The current-state row per selection (or a legacy NULL-state tick, newest by
+    # snap_id) — never open/peak/final, whose snap_id can beat the current row.
     sub = select(_odds.c.scope, _odds.c.market_id, _odds.c.selection_name, _odds.c.line,
-                 func.max(_odds.c.snap_id).label("mx")).where(_odds.c.event_id == event_id)
+                 func.max(_odds.c.snap_id).label("mx")).where(
+                     _odds.c.event_id == event_id,
+                     or_(_odds.c.state == "current", _odds.c.state.is_(None)))
     if skin:
         sub = sub.where(_odds.c.skin == skin)
     sub = sub.group_by(_odds.c.scope, _odds.c.market_id, _odds.c.selection_name, _odds.c.line).subquery()
