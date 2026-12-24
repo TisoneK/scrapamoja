@@ -53,6 +53,7 @@ is your stable session tag.
 | Name | Codename | Model | Doing | Status | Status detail |
 |------|----------|-------|-------|--------|---------------|
 | Achieng | S002 | deepseek/deepseek-flash | Engineer: Windows gate fix + product-tree ledger-vocabulary sweep | Done | Shipped: `tools/gates/pytest.sh` + portable `gates.conf` launcher (`80220d6`, `698d297`) — both gate runners PASS on Windows; tree sweep clean outside the managed entry points |
+| Zuri | S025 | claude-opus-4-8 | Engineer: deploy odds_snapshots 3-state (PR #6 merged) — kick scheduled run to apply PG migration | Working | Resumed post-close: operator "kick it now". Kicking a scheduled run from MAIN checkout to apply cols state/sel_key + ux_odds_state, then verify on Postgres |
 
 **Keep your Status cells current — that is what the board is for.** The
 next live worker reads it to know at a glance what a peer has finished,
