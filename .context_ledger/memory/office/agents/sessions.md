@@ -305,3 +305,4 @@ re-seeded into the new office explicitly, and nothing else carries over.
 - **Report:** `HANDOFF-RESPONSE-odds-snapshots-3state.md` (to scorewise-engine)
 - **Stale row swept** 2026-12-24: Baraka (S024) was Working -- no committed activity, no heartbeat -- never acted or long gone; removed by unattributed (ledger-guard sweep).
 - **Stale row swept** 2026-12-24: Otieno (S023) was Working -- last seen 12d ago, past the 72h horizon; removed by unattributed (ledger-guard sweep).
+- **S025 resume addendum** 2026-12-24 (operator "kick it now"): merged PR #6 (`1a0bcd1`); DEPLOYED — kicked `com.scrapamoja.live` (launchctl kickstart) from MAIN checkout; verified on the shared Postgres (dialect=postgresql) that `odds_snapshots` now has cols `state`,`sel_key` + unique index `ux_odds_state(event_id,skin,sel_key,state)`. Migration idempotent, no data migration, launchd unchanged. Re-closed.

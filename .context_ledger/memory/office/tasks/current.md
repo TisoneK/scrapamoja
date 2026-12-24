@@ -8,4 +8,4 @@ entry and backlog before starting.
 
 - **Session:** _none — idle._
 - **Task:** _none in progress._
-- **Status:** Last closed: Zuri (S025) delivered engine handoff `2026-12-24-odds-snapshots-3state` — odds_snapshots bounded-state collapse, merged to main (PR #6, merge `1a0bcd1`). Postgres migration (cols `state`/`sel_key` + unique `ux_odds_state`) auto-applies on the next scheduled connect from the MAIN checkout; no data migration, launchd unchanged.
+- **Status:** Last closed: Zuri (S025) delivered + DEPLOYED engine handoff `2026-12-24-odds-snapshots-3state` — odds_snapshots bounded-state collapse, merged to main (PR #6, merge `1a0bcd1`). Postgres migration applied + verified live (cols `state`/`sel_key` + unique `ux_odds_state`); kicked `com.scrapamoja.live` from the MAIN checkout. No data migration, launchd unchanged.
