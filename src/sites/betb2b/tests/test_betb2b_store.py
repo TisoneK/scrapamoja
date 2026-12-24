@@ -83,7 +83,11 @@ def test_persist_one_result(db, tmp_path):
                             tmp_path / "odds.db", conn=db)
     assert run_id == 1
     assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
-    assert db.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0] == 2
+    # 3-state model: each of the 2 selections gets open + current + peak on first
+    # sighting (not started, not suspended → no final yet).
+    assert db.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0] == 6
+    assert {r[0] for r in db.execute("SELECT DISTINCT state FROM odds_snapshots")} == {
+        "open", "current", "peak"}
     assert db.execute("SELECT COUNT(*) FROM event_states").fetchone()[0] == 1
 
 
@@ -96,7 +100,8 @@ def test_event_is_deduped_across_skins(db, tmp_path):
 
     assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
     assert db.execute("SELECT COUNT(*) FROM event_states").fetchone()[0] == 3
-    assert db.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0] == 6
+    # 3 skins × 2 selections × {open, current, peak} = 18.
+    assert db.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0] == 18
 
 
 def test_cross_skin_odds_sorted_by_price(db, tmp_path):
@@ -111,15 +116,21 @@ def test_cross_skin_odds_sorted_by_price(db, tmp_path):
     assert rows[-1]["skin"] == "melbet"
 
 
-def test_line_movement_is_a_time_series(db, tmp_path):
+def test_line_movement_keeps_open_and_current(db, tmp_path):
+    # Price drifts up 1.5 → 1.7. The open state keeps the first price; current
+    # (and peak) move to the latest. No tick row per change any more.
     persist_result(_result("linebet", price_1x2=(1.5, 2.5),
                            at="2026-07-21T12:00:00+00:00"), tmp_path / "odds.db", conn=db)
     persist_result(_result("linebet", price_1x2=(1.7, 2.2),
                            at="2026-07-21T12:05:00+00:00"), tmp_path / "odds.db", conn=db)
 
-    moves = line_movement(db, "738047045", "linebet", "To Win Match", "1")
-    assert [m["price"] for m in moves] == [1.5, 1.7]  # drift over time, ordered
-    assert moves[0]["captured_at"] < moves[1]["captured_at"]
+    by_state = {m["state"]: m["price"] for m in
+                line_movement(db, "738047045", "linebet", "To Win Match", "1")}
+    assert by_state["open"] == 1.5       # first price, never overwritten
+    assert by_state["current"] == 1.7    # latest
+    assert by_state["peak"] == 1.7       # highest seen
+    # Bounded: exactly the retained states, not a row per capture.
+    assert len(by_state) == 3
 
 
 def test_latest_odds_takes_most_recent(db, tmp_path):
@@ -230,8 +241,8 @@ def test_unchanged_poll_stores_no_new_rows(db, tmp_path):
     n1 = db.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0]
     persist_result(r2, tmp_path / "odds.db", conn=db)
     n2 = db.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0]
-    assert n1 == 2
-    assert n2 == 2                      # nothing new — unchanged prices skipped
+    assert n1 == 6                      # 2 selections × {open, current, peak}
+    assert n2 == 6                      # nothing new — unchanged prices add no rows
     # event_states deduped too (same status/score): still one row.
     assert db.execute("SELECT COUNT(*) FROM event_states").fetchone()[0] == 1
     assert db.execute("SELECT COUNT(*) FROM scrape_runs").fetchone()[0] == 2  # runs still logged
@@ -243,20 +254,94 @@ def test_only_changed_selection_is_stored(db, tmp_path):
     # One of the two selections moves; the other is unchanged.
     persist_result(_result("linebet", price_1x2=(1.7, 2.5),
                            at="2026-07-21T12:00:05+00:00"), tmp_path / "odds.db", conn=db)
-    assert db.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0] == 3  # 2 + 1 change
-    moves = line_movement(db, "738047045", "linebet", "To Win Match", "1")
-    assert [m["price"] for m in moves] == [1.5, 1.7]      # the mover: two points
-    unchanged = line_movement(db, "738047045", "linebet", "To Win Match", "2")
-    assert [m["price"] for m in unchanged] == [2.5]        # unchanged: still one point
+    # current/peak move in place — bounded at {open, current, peak} per selection.
+    assert db.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0] == 6
+    mover = {m["state"]: m["price"] for m in
+             line_movement(db, "738047045", "linebet", "To Win Match", "1")}
+    assert mover["open"] == 1.5 and mover["current"] == 1.7     # moved: open kept, current latest
+    unchanged = {m["state"]: m["price"] for m in
+                 line_movement(db, "738047045", "linebet", "To Win Match", "2")}
+    assert unchanged["open"] == unchanged["current"] == 2.5      # never moved
 
 
-def test_state_change_stores_a_new_row(db, tmp_path):
+def test_state_change_stores_no_new_odds_row(db, tmp_path):
     persist_result(_result("linebet", price_1x2=(1.5, 2.5), score=(10, 8),
                            at="2026-07-21T12:00:00+00:00"), tmp_path / "odds.db", conn=db)
     persist_result(_result("linebet", price_1x2=(1.5, 2.5), score=(12, 8),  # score moved
                            at="2026-07-21T12:00:05+00:00"), tmp_path / "odds.db", conn=db)
     assert db.execute("SELECT COUNT(*) FROM event_states").fetchone()[0] == 2  # score changed
-    assert db.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0] == 2  # odds didn't
+    # Odds unchanged → the 6 state rows (2 sel × open/current/peak) stay put.
+    assert db.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0] == 6
+
+
+# ---------------------------------------------------------------------------
+# 3-state (+peak) collapse: open / current / final / peak per selection
+# ---------------------------------------------------------------------------
+def _states_for(db, name="1"):
+    """{state: price} for one selection of the 'To Win Match' market."""
+    return {r["state"]: r["price"] for r in db.execute(
+        "SELECT state, price FROM odds_snapshots WHERE selection_name=? AND state IS NOT NULL",
+        (name,)).fetchall()}
+
+
+def test_peak_keeps_highest_price_even_after_it_drifts_back(db, tmp_path):
+    for p, at in [(1.5, "12:00:00"), (2.1, "12:05:00"), (1.8, "12:10:00")]:
+        persist_result(_result("linebet", price_1x2=(p, 2.0),
+                               at=f"2026-07-21T{at}+00:00"), tmp_path / "odds.db", conn=db)
+    s = _states_for(db, "1")
+    assert s["open"] == 1.5      # first price, frozen
+    assert s["current"] == 1.8   # latest
+    assert s["peak"] == 2.1      # best price ever available (the value signal)
+    # Still bounded — one row per retained state, not per capture.
+    assert db.execute(
+        "SELECT COUNT(*) FROM odds_snapshots WHERE selection_name='1'").fetchone()[0] == 3
+
+
+def _one_sel(skin, price, *, suspended=False, start_time=None, at):
+    r = _result(skin, price_1x2=(price, 2.0), at=at)
+    r["events"][0]["start_time"] = start_time
+    r["events"][0]["markets"] = [{
+        "name": "To Win Match", "market_type": "moneyline_h2h", "raw_g": 1,
+        "selections": [{"name": "1", "price": price, "line": None,
+                        "is_suspended": suspended, "raw_t": 1}]}]
+    return r
+
+
+def test_final_written_once_when_line_suspends(db, tmp_path):
+    persist_result(_one_sel("linebet", 1.9, at="2026-07-21T12:00:00+00:00"),
+                   tmp_path / "odds.db", conn=db)
+    # Line suspends → it has closed; the last live price (1.9) becomes final.
+    persist_result(_one_sel("linebet", 1.9, suspended=True, at="2026-07-21T12:05:00+00:00"),
+                   tmp_path / "odds.db", conn=db)
+    s = _states_for(db, "1")
+    assert s["final"] == 1.9
+    assert db.execute("SELECT is_suspended FROM odds_snapshots "
+                      "WHERE selection_name='1' AND state='current'").fetchone()[0] == 1
+    # Still suspended on a later poll → no second final row.
+    persist_result(_one_sel("linebet", 1.9, suspended=True, at="2026-07-21T12:10:00+00:00"),
+                   tmp_path / "odds.db", conn=db)
+    assert db.execute("SELECT COUNT(*) FROM odds_snapshots "
+                      "WHERE selection_name='1' AND state='final'").fetchone()[0] == 1
+
+
+def test_final_written_once_kickoff_passed(db, tmp_path):
+    # Captured after kickoff → the line has closed; final is written.
+    persist_result(_one_sel("linebet", 1.75, start_time="2026-07-21T11:30:00+00:00",
+                            at="2026-07-21T12:00:00+00:00"), tmp_path / "odds.db", conn=db)
+    assert _states_for(db, "1")["final"] == 1.75
+
+
+def test_removed_selection_gets_final_and_suspended_current(db, tmp_path):
+    r1 = _result("linebet", price_1x2=(1.5, 2.5), at="2026-07-21T12:00:00+00:00")
+    persist_result(r1, tmp_path / "odds.db", conn=db)
+    # Second poll: the market comes back but selection "2" is gone → it closed.
+    r2 = _result("linebet", price_1x2=(1.5, 2.5), at="2026-07-21T12:05:00+00:00")
+    r2["events"][0]["markets"][0]["selections"] = [
+        {"name": "1", "price": 1.5, "line": None, "is_suspended": False, "raw_t": 1}]
+    persist_result(r2, tmp_path / "odds.db", conn=db)
+    gone = _states_for(db, "2")
+    assert gone["final"] == 2.5                                 # last price before it vanished
+    assert gone["current"] == 2.5
 
 
 def test_h2h_period_scores_captured_for_scoped_ingestion(db, tmp_path):
@@ -441,7 +526,8 @@ def test_reset_all_empties_every_table_but_keeps_the_schema(tmp_path, monkeypatc
         monkeypatch.setenv("BETB2B_STORE_MODE", "local")
     _seed(db)
     conn = store.init_db(db)
-    assert store.counts(conn)["events"] == 1 and store.counts(conn)["odds_snapshots"] == 1
+    # one selection → open + current + peak (3-state model)
+    assert store.counts(conn)["events"] == 1 and store.counts(conn)["odds_snapshots"] == 3
     out = store.reset_all(conn)
     assert "events" in out["tables"] and "odds_snapshots" in out["tables"]
     assert sum(store.counts(conn).values()) == 0                 # every table empty

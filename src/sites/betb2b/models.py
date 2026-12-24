@@ -245,10 +245,16 @@ class OddsSnapshot(Base):
     captured_at: Mapped[str] = mapped_column(DateTime(timezone=True), nullable=False)
     subject: Mapped[Optional[str]] = mapped_column(Text)  # MATCH | HOME_TEAM | AWAY_TEAM
     period: Mapped[Optional[str]] = mapped_column(Text)   # FULL_TIME | HALF_n | QUARTER_n | PERIOD_n
+    # 3-state (+peak) collapse: open | current | final | peak. sel_key is the
+    # NOT-NULL selection identity used as the dedup/upsert target. Legacy tick
+    # rows carry NULL in both (distinct in the unique index, so they coexist).
+    state: Mapped[Optional[str]] = mapped_column(Text)
+    sel_key: Mapped[Optional[str]] = mapped_column(Text)
     __table_args__ = (
         Index("ix_odds_event", "event_id", "skin", "captured_at"),
         Index("ix_odds_market", "event_id", "skin", "market_id", "selection_name", "captured_at"),
         Index("ix_odds_event_extracted", "event_id", "captured_at"),  # Hot path
+        Index("ux_odds_state", "event_id", "skin", "sel_key", "state", unique=True),
     )
 
 

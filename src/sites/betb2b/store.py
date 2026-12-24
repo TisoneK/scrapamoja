@@ -528,6 +528,11 @@ _ADDED_COLUMNS = [
     ("events", "canonical_event_id", "TEXT"),
     ("odds_snapshots", "subject", "TEXT"),
     ("odds_snapshots", "period", "TEXT"),
+    # 3-state (+peak) collapse: instead of a tick row per price change, keep a
+    # bounded set of rows per selection — one each for open/current/final/peak,
+    # deduped on (event_id, skin, sel_key, state). Legacy rows carry NULL here.
+    ("odds_snapshots", "state", "TEXT"),
+    ("odds_snapshots", "sel_key", "TEXT"),
     ("h2h_games", "kind", "TEXT"),
     ("h2h_games", "result_flag", "TEXT"),
 ]
@@ -538,6 +543,12 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
         cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
         if column not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {coltype}")
+    # Dedup target for the odds 3-state (+peak) collapse. Created after the
+    # columns exist (legacy rows keep sel_key/state NULL — NULLs are distinct in
+    # a unique index on both SQLite and Postgres, so they never collide).
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_odds_state "
+        "ON odds_snapshots(event_id, skin, sel_key, state)")
 
 
 def resolve_team_aliases(conn) -> int:
@@ -879,16 +890,63 @@ def _get_or_create_market(conn, name, market_type, raw_g) -> int:
 # "Last stored value" lookups — for change-only dedup (record movement, not
 # heartbeats: a fast poll otherwise writes thousands of identical rows).
 # --------------------------------------------------------------------------- #
+def _sel_key(scope, market_id, selection_name, line, subject, period) -> str:
+    """Stable, NOT-NULL identity for a selection — the dedup key for the odds
+    3-state (+peak) collapse. Joined with a unit separator; None → empty so the
+    unique index (event_id, skin, sel_key, state) never sees a NULL in sel_key."""
+    return "\x1f".join(
+        "" if p is None else str(p)
+        for p in (scope, market_id, selection_name, line, subject, period))
+
+
+def _event_started(start_time, at) -> bool:
+    """True once the capture time ``at`` has reached kickoff ``start_time`` — one
+    of the signals that closes a line (→ write the ``final`` state). Defensive:
+    any unparseable/mismatched timestamp yields False (treat as not-yet-closed)."""
+    try:
+        s, a = _parse_ts(start_time), _parse_ts(at)
+        return bool(s and a and a >= s)
+    except (TypeError, ValueError):
+        return False
+
+
 def _last_odds(conn, event_id: str, skin: str) -> Dict[tuple, tuple]:
-    """Latest (price, is_suspended) per (scope, market_id, selection, line) for a skin."""
+    """Latest (price, is_suspended) per (scope, market_id, selection, line) for a skin.
+
+    Reads the ``current`` state row (or a legacy NULL-state tick, newest by
+    snap_id) — never the open/peak/final rows, whose snap_id can be higher than
+    the in-place-updated current row."""
     rows = conn.execute(
         "SELECT scope, market_id, selection_name, line, price, is_suspended, MAX(snap_id) "
         "FROM odds_snapshots WHERE event_id=? AND skin=? "
+        "AND (state='current' OR state IS NULL) "
         "GROUP BY scope, market_id, selection_name, line",
         (event_id, skin),
     ).fetchall()
     return {(r["scope"], r["market_id"], r["selection_name"], r["line"]): (r["price"], r["is_suspended"])
             for r in rows}
+
+
+def _odds_meta(conn, event_id: str, skin: str) -> Dict[str, dict]:
+    """Per-selection retained-state facts for the write path, keyed by sel_key:
+    ``{'open': bool, 'final': bool, 'peak': float|None}``. Lets persist decide,
+    without a round-trip per selection, whether open/final are already written
+    and whether a new price beats the stored peak."""
+    meta: Dict[str, dict] = {}
+    for r in conn.execute(
+        "SELECT sel_key, state, price FROM odds_snapshots "
+        "WHERE event_id=? AND skin=? AND sel_key IS NOT NULL "
+        "AND state IN ('open','final','peak')",
+        (event_id, skin),
+    ).fetchall():
+        m = meta.setdefault(r["sel_key"], {"open": False, "final": False, "peak": None})
+        if r["state"] == "open":
+            m["open"] = True
+        elif r["state"] == "final":
+            m["final"] = True
+        elif r["state"] == "peak":
+            m["peak"] = r["price"]
+    return meta
 
 
 def _last_state(conn, event_id: str, skin: str) -> Optional[tuple]:
@@ -1117,14 +1175,73 @@ def persist_result(
                 )
                 last_periods[pk] = row
 
-            # --- facts: odds (only when a selection's price/suspension changed) ---
+            # --- facts: odds — bounded states per selection (not a tick/run) ---
+            # Keep one row each for the open / current / final / peak state of
+            # every selection, deduped on (event_id, skin, sel_key, state),
+            # instead of appending a row per price change. See engine handoff
+            # 2026-12-24-odds-snapshots-3state.
             last_odds = _last_odds(conn, event_id, skin)
+            odds_meta = _odds_meta(conn, event_id, skin)
+            start_time = ev.get("start_time")
             # A re-listed match (superseded_by) is represented by its newer id: no new odds/H2H for it.
             superseded = conn.execute("SELECT superseded_by FROM events WHERE event_id=?",
                                       (event_id,)).fetchone()
             skip_facts = bool(superseded and superseded[0])
             seen_scopes: set = set()
             current_keys: set = set()
+            _odds_cols = ("run_id, event_id, skin, market_id, selection_name, line, price, "
+                          "is_suspended, raw_t, scope, captured_at, subject, period, state, sel_key")
+
+            def _write_odds_states(market_id, name, line, scope, subject, period,
+                                   price, susp, *, closed, raw_t):
+                """Fold one selection's price into its open/current/final/peak rows."""
+                nonlocal odds_ins, odds_skip
+                sk = _sel_key(scope, market_id, name, line, subject, period)
+                key = (scope, market_id, name, line)
+                meta = odds_meta.setdefault(sk, {"open": False, "final": False, "peak": None})
+                prev = last_odds.get(key)
+                wrote = False
+
+                def _put(state, p, sp, rt, *, overwrite):
+                    tail = ("ON CONFLICT(event_id, skin, sel_key, state) DO UPDATE SET "
+                            "price=excluded.price, is_suspended=excluded.is_suspended, "
+                            "raw_t=excluded.raw_t, captured_at=excluded.captured_at, "
+                            "run_id=excluded.run_id"
+                            if overwrite else
+                            "ON CONFLICT(event_id, skin, sel_key, state) DO NOTHING")
+                    conn.execute(
+                        f"INSERT INTO odds_snapshots ({_odds_cols}) "
+                        f"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) {tail}",
+                        (run_id, event_id, skin, market_id, name, line, p, sp, rt,
+                         scope, at, subject, period, state, sk))
+
+                # open — first price ever seen; write once, never overwrite.
+                if not meta["open"]:
+                    _put("open", price, susp, raw_t, overwrite=False)
+                    meta["open"] = True
+                    wrote = True
+                # peak — highest price ever seen (store-once / update-on-new-max);
+                # protects the value rule (odds >= 2.00) against drift after open.
+                if meta["peak"] is None or price > meta["peak"]:
+                    _put("peak", price, susp, raw_t, overwrite=True)
+                    meta["peak"] = price if meta["peak"] is None else max(meta["peak"], price)
+                    wrote = True
+                # final — closing/stop price; write once when the line closes. The
+                # closing price is the last pre-close current (or this one if none).
+                if closed and not meta["final"]:
+                    fp = prev[0] if prev is not None else price
+                    _put("final", fp, 1, None, overwrite=False)
+                    meta["final"] = True
+                    wrote = True
+                # current — latest price; upsert on every change.
+                if prev != (price, susp):
+                    _put("current", price, susp, raw_t, overwrite=True)
+                    last_odds[key] = (price, susp)
+                    wrote = True
+
+                odds_ins += 1 if wrote else 0
+                odds_skip += 0 if wrote else 1
+
             for m in ([] if skip_facts else ev.get("markets") or []):
                 market_id = _get_or_create_market(conn, m.get("name"), m.get("market_type"), m.get("raw_g"))
                 scope = m.get("scope") or "FULL_MATCH"
@@ -1135,34 +1252,19 @@ def persist_result(
                         continue
                     price = float(price)
                     susp = 1 if s.get("is_suspended") else 0
-                    key = (scope, market_id, s.get("name"), s.get("line"))
                     seen_scopes.add(scope)
-                    current_keys.add(key)
-                    if last_odds.get(key) == (price, susp):
-                        odds_skip += 1
-                        continue
-                    conn.execute(
-                        "INSERT INTO odds_snapshots "
-                        "(run_id, event_id, skin, market_id, selection_name, line, price, "
-                        " is_suspended, raw_t, scope, captured_at, subject, period) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (run_id, event_id, skin, market_id, s.get("name"), s.get("line"),
-                         price, susp, _as_int(s.get("raw_t")), scope, at, subject, period),
-                    )
-                    last_odds[key] = (price, susp)
-                    odds_ins += 1
+                    current_keys.add((scope, market_id, s.get("name"), s.get("line")))
+                    closed = bool(susp) or _event_started(start_time, at)
+                    _write_odds_states(market_id, s.get("name"), s.get("line"), scope,
+                                       subject, period, price, susp, closed=closed,
+                                       raw_t=_as_int(s.get("raw_t")))
             for key, price in removed_selections(last_odds, seen_scopes, current_keys):
-                # The line is gone from the source: store it suspended so it is not read as live.
+                # The line is gone from the source: it has closed. Record the final
+                # (last) price and mark current suspended so it is not read as live.
                 mname = conn.execute("SELECT name FROM markets WHERE market_id=?", (key[1],)).fetchone()
                 subject, period = classify(mname[0] if mname else None, key[0])
-                conn.execute(
-                    "INSERT INTO odds_snapshots "
-                    "(run_id, event_id, skin, market_id, selection_name, line, price, "
-                    " is_suspended, raw_t, scope, captured_at, subject, period) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (run_id, event_id, skin, key[1], key[2], key[3], price, 1, None, key[0],
-                     at, subject, period))
-                last_odds[key] = (price, 1)
+                _write_odds_states(key[1], key[2], key[3], key[0], subject, period,
+                                   price, 1, closed=True, raw_t=None)
 
             # --- facts: H2H (+ enrich teams dim from h2h team metadata) ---
             h2h = None if skip_facts else ev.get("h2h_data")
@@ -1248,7 +1350,8 @@ def latest_odds(conn, event_id: str, *, skin: Optional[str] = None):
         "SELECT o.skin, m.name AS market_name, o.selection_name, o.line, o.price, "
         "       o.is_suspended, MAX(o.captured_at) AS captured_at "
         "FROM odds_snapshots o JOIN markets m ON m.market_id=o.market_id "
-        "WHERE o.event_id=? " + ("AND o.skin=? " if skin else "")
+        "WHERE o.event_id=? AND (o.state='current' OR o.state IS NULL) "
+        + ("AND o.skin=? " if skin else "")
         + "GROUP BY o.skin, m.name, o.selection_name, o.line "
         "ORDER BY o.skin, m.name, o.selection_name"
     )
@@ -1256,12 +1359,17 @@ def latest_odds(conn, event_id: str, *, skin: Optional[str] = None):
 
 
 def line_movement(conn, event_id, skin, market_name, selection_name) -> List[sqlite3.Row]:
-    """Full price history for one selection — the line-movement series."""
+    """The retained price points for one selection, oldest first.
+
+    Under the 3-state (+peak) model this is the open / current / final / peak
+    rows (plus any legacy NULL-state ticks), ordered by capture time — enough to
+    read the open→current drift and the closing price, without the full tick
+    history that used to accumulate here."""
     return conn.execute(
-        "SELECT o.captured_at, o.price, o.is_suspended FROM odds_snapshots o "
+        "SELECT o.captured_at, o.price, o.is_suspended, o.state FROM odds_snapshots o "
         "JOIN markets m ON m.market_id=o.market_id "
         "WHERE o.event_id=? AND o.skin=? AND m.name=? AND o.selection_name=? "
-        "ORDER BY o.captured_at",
+        "ORDER BY o.captured_at, o.snap_id",
         (event_id, skin, market_name, selection_name),
     ).fetchall()
 
@@ -1272,6 +1380,7 @@ def cross_skin_odds(conn, event_id, market_name, selection_name) -> List[sqlite3
         "SELECT o.skin, o.price, o.line, MAX(o.captured_at) AS captured_at "
         "FROM odds_snapshots o JOIN markets m ON m.market_id=o.market_id "
         "WHERE o.event_id=? AND m.name=? AND o.selection_name=? "
+        "AND (o.state='current' OR o.state IS NULL) "
         "GROUP BY o.skin ORDER BY o.price",
         (event_id, market_name, selection_name),
     ).fetchall()

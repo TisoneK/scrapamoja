@@ -195,7 +195,7 @@ def test_recovery_replays_outbox_into_primary(fb_env, monkeypatch):
     assert not store_fallback.active()
     assert _mirror_rows(fb_env, "SELECT seq FROM fallback_outbox") == []
     assert _primary_count("events") == 2
-    assert _primary_count("odds_snapshots") == 4   # 2 selections × 2 events
+    assert _primary_count("odds_snapshots") == 12  # 2 sel × 2 events × {open,current,peak}
     st = store_fallback.status()
     assert st["drained"] == 2
     assert st["flips"] >= 1   # ≥: probes elsewhere in the suite may have flipped too
@@ -334,7 +334,7 @@ def test_explicit_drain_replays_preexisting_on_disk_outbox(fb_env, monkeypatch):
     assert out["queued"] == 2 and out["drained"] == 2 and out["remaining"] == 0
     assert _mirror_rows(fb_env, "SELECT seq FROM fallback_outbox") == []
     assert _primary_count("events") == 2
-    assert _primary_count("odds_snapshots") == 4
+    assert _primary_count("odds_snapshots") == 12  # 2 sel × 2 events × {open,current,peak}
 
 
 def test_explicit_drain_loops_past_drain_max(fb_env, monkeypatch):

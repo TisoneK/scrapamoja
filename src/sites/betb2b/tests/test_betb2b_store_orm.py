@@ -69,7 +69,8 @@ def test_orm_persist_populates_all_tables(orm_conn):
     assert c == {
         "sports": 1, "countries": 1, "leagues": 1, "teams": 2, "events": 1,
         "markets": 1, "sub_games": 2, "scrape_runs": 1, "event_states": 1,
-        "period_scores": 1, "odds_snapshots": 2, "h2h_games": 1,
+        # 2 selections × {open, current, peak} (start_time in future, not suspended)
+        "period_scores": 1, "odds_snapshots": 6, "h2h_games": 1,
         "h2h_period_scores": 1, "statistics": 2, "coverage": 0, "match_stats": 0, "player_stats": 0,
     }
 
@@ -149,9 +150,44 @@ def test_orm_results_skips_outrights_and_fresh(orm_conn):
 def test_orm_change_only_dedup(orm_conn):
     store.persist_result(_rich_result(at="2026-07-27T12:00:00+00:00"), conn=orm_conn)
     store.persist_result(_rich_result(at="2026-07-27T12:00:05+00:00"), conn=orm_conn)
-    # Identical odds → no new snapshot rows; two runs though.
-    assert store.counts(orm_conn)["odds_snapshots"] == 2
+    # Identical odds → no new rows; bounded at 2 selections × {open, current, peak}.
+    assert store.counts(orm_conn)["odds_snapshots"] == 6
     assert store.counts(orm_conn)["scrape_runs"] == 2
+
+
+def _one_sel_orm(price, *, suspended=False, at):
+    return {
+        "skin": "linebet", "action": "list_live", "url": "u", "extracted_at": at,
+        "success": True, "event_count": 1, "scrape_duration_seconds": 1.0,
+        "template_version": "1.0.0",
+        "events": [{
+            "event_id": "739052498", "sport": "basketball", "sport_id": 3,
+            "competition": "PBA", "league_id": 850473, "home": "Nlex", "away": "San Miguel",
+            "country": "Philippines", "start_time": None, "status": "live", "is_live": True,
+            "markets": [{"name": "To Win Match", "market_type": "moneyline_h2h", "raw_g": 1,
+                "selections": [{"name": "1", "price": price, "line": None,
+                                "is_suspended": suspended, "raw_t": 1}]}]}],
+    }
+
+
+def test_orm_peak_and_final_via_dialect_upsert(orm_conn):
+    # Exercises on_conflict_do_update (current/peak) + do_nothing (open/final) on
+    # the SQLite dialect — the same statements the Postgres dialect runs in prod.
+    for p, at in [(1.5, "12:00:00"), (2.1, "12:05:00")]:
+        store.persist_result(_one_sel_orm(p, at=f"2026-07-27T{at}+00:00"), conn=orm_conn)
+    store.persist_result(_one_sel_orm(2.1, suspended=True, at="2026-07-27T12:10:00+00:00"),
+                         conn=orm_conn)
+    from sqlalchemy import text
+    rows = dict(orm_conn.execute(text(
+        "SELECT state, price FROM odds_snapshots WHERE selection_name='1' "
+        "AND state IS NOT NULL")).all())
+    assert rows["open"] == 1.5      # frozen first price
+    assert rows["peak"] == 2.1      # highest ever
+    assert rows["current"] == 2.1   # latest
+    assert rows["final"] == 2.1     # last live price at suspension
+    # Bounded: exactly the four retained states, never a row per run.
+    assert orm_conn.execute(text(
+        "SELECT COUNT(*) FROM odds_snapshots WHERE selection_name='1'")).scalar() == 4
 
 
 def test_orm_latest_odds(orm_conn):

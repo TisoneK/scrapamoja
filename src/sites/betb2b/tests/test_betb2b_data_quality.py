@@ -291,7 +291,9 @@ def test_a_line_the_source_withdrew_is_stored_suspended(conn):
                       "ORDER BY line")
     assert {(line, bool(susp)) for line, _, susp in latest} == {(160.5, True), (161.5, False)}
     store.persist_result(_with_totals([161.5]), conn=conn)                # nothing new to say
-    assert _q(conn, "SELECT COUNT(*) FROM odds_snapshots")[0][0] == 6
+    # 3-state model: 4 selections × {open, current, peak} = 12, plus a `final`
+    # row for each of the two withdrawn 160.5 selections = 14.
+    assert _q(conn, "SELECT COUNT(*) FROM odds_snapshots")[0][0] == 14
 
 
 def test_a_scope_that_did_not_come_back_withdraws_nothing(conn):
