@@ -55,6 +55,7 @@ is your stable session tag.
 | Achieng | S002 | deepseek/deepseek-flash | Engineer: Windows gate fix + product-tree ledger-vocabulary sweep | Done | Shipped: `tools/gates/pytest.sh` + portable `gates.conf` launcher (`80220d6`, `698d297`) — both gate runners PASS on Windows; tree sweep clean outside the managed entry points |
 | Baraka | S024 | deepseek/deepseek-v4.1-flash:free | Engineer: pull + start scraper services (Windows) | Working | Phase 2 check-in; main fast-forwarded cfec35e→9a85d6a, core 2.5.2 verified |
 | Otieno | S023 | claude-opus-4-8 | Engineer: live-score→results bridge for minor leagues the statisticfeed never resolves | Working | Built + pushed `results --live` (`ee5f2fa`, PR #5): capture live board → promote finished games' live score to a result. Verified live (93–95 scores/pass). Awaiting operator OK to deploy (merge + install com.scrapamoja.live job) |
+| Zuri | S025 | claude-opus-4-8 | Engineer: odds_snapshots 3-state collapse (engine handoff 2026-12-24-odds-snapshots-3state) | Working | Phase 2 check-in; synced main→ac717ed. Next: read store.py INSERT path, settle 3 open design Qs w/ operator before changing prod write path |
 
 **Keep your Status cells current — that is what the board is for.** The
 next live worker reads it to know at a glance what a peer has finished,
