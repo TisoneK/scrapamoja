@@ -5,10 +5,10 @@ at check-in and at exit. This is a DERIVED VIEW for fast orientation;
 open the file a line points at when your task needs more than the
 line gives you. Full reading order: ledger-schema.md. -->
 
-_Regenerated: 2026-12-15T01:16:40Z_
+_Regenerated: 2026-12-24T09:13:30Z_
 
 ## Standing params
-- **Core:** 2.5.2 (locked, verified 2026-12-15)
+- **Core:** 2.5.2 (locked, verified 2026-12-11)
 - **Target:** general sweep
 - **Scope:** discovery + review + fix all safe issues
 - **Push policy:** push to main directly after each commit
@@ -18,6 +18,7 @@ _Regenerated: 2026-12-15T01:16:40Z_
 - **Achieng** (S002) — Done — Engineer: Windows gate fix + product-tree ledger-vocabulary sweep
 - **Baraka** (S024) — Working — Engineer: pull + start scraper services (Windows)
 - **Otieno** (S023) — Working — Engineer: live-score→results bridge for minor leagues the statisticfeed never resolves
+- **Zuri** (S025) — Working — Engineer: odds_snapshots 3-state collapse (engine handoff 2026-12-24-odds-snapshots-3stat…
 
 ## Current task
 - **Otieno (S023)** — DIAGNOSE results lag — finished games unscored for hours despite 30-min results poll. — *BUILT + PUSHED (`ee5f2fa`, PR #5 → main) + verified live. Operator chose approach (A), betb2b live capture. Awaiting OK to DEPLOY (merge PR #5 + reinstall jobs incl. new `com.scrapamoja.live` from the MAIN checkout — B-2026-12-10-1 lesson: never the worktree, which has no .env).*
