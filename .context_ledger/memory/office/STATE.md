@@ -5,7 +5,7 @@ at check-in and at exit. This is a DERIVED VIEW for fast orientation;
 open the file a line points at when your task needs more than the
 line gives you. Full reading order: ledger-schema.md. -->
 
-_Regenerated: 2026-12-24T09:13:30Z_
+_Regenerated: 2026-12-24T09:58:57Z_
 
 ## Standing params
 - **Core:** 2.5.2 (locked, verified 2026-12-11)
@@ -21,7 +21,7 @@ _Regenerated: 2026-12-24T09:13:30Z_
 - **Zuri** (S025) — Working — Engineer: odds_snapshots 3-state collapse (engine handoff 2026-12-24-odds-snapshots-3stat…
 
 ## Current task
-- **Otieno (S023)** — DIAGNOSE results lag — finished games unscored for hours despite 30-min results poll. — *BUILT + PUSHED (`ee5f2fa`, PR #5 → main) + verified live. Operator chose approach (A), betb2b live capture. Awaiting OK to DEPLOY (merge PR #5 + reinstall jobs incl. new `com.scrapamoja.live` from the MAIN checkout — B-2026-12-10-1 lesson: never the worktree, which has no .env).*
+- **Zuri (S025)** — Engine handoff `2026-12-24-odds-snapshots-3state` — collapse append-only `odds_snapshots` (grew to ~16 GB/72M rows, crashed local Postgre… — *BUILT + PUSHED as **PR #6** (`claude/odds-snapshots-3state`). Full gate green. Awaiting operator OK to MERGE + DEPLOY.*
 
 ## Backlog — High priority (the top of the queue)
 | B-2026-10-03-1 | **linebet live re-verification with the fixes in place, in a rested window.** The cookie-header fix (`ec05ca0`), the burst-halt (`fb32cd1`/`6fa14bb`) and the pre-harvest grid wait are in but not yet proven end-to-end: tonight's address was rested by the guard after repeated challenges. Run the stored run (`scrape linebet scheduled --sport basketball --timeout 3600`), then a second run with no person present, then watch `python -m src.security status` and the per-skin rows from the Kenya brief's section 7 query. Also re-run **melbet** (its loop run was killed mid-scrape by mistake; earlier data intact). |
